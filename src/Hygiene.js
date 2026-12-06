@@ -1,0 +1,636 @@
+const STALE_DAYS = 14;
+const MAX_EXECUTION_MS = 270000; // 4.5 minutes safety guard (Apps Script hard limit is 6 min)
+
+function collectFilesRecursively(folder, pathPrefix, depth, maxDepth, outList, skipFolders) {
+  if (depth > maxDepth) return;
+
+  const files = folder.getFiles();
+  while (files.hasNext()) {
+    const f = files.next();
+    outList.push({
+      file: f,
+      path: pathPrefix ? pathPrefix + '/' + f.getName() : f.getName()
+    });
+  }
+
+  const subFolders = folder.getFolders();
+  while (subFolders.hasNext()) {
+    const sub = subFolders.next();
+    const subName = sub.getName();
+    if (skipFolders && skipFolders.indexOf(subName) !== -1) {
+      continue;
+    }
+    const nextPrefix = pathPrefix ? pathPrefix + '/' + subName : subName;
+    collectFilesRecursively(sub, nextPrefix, depth + 1, maxDepth, outList, skipFolders);
+  }
+}
+
+function logToChangeLog(eventType, statusText, details) {
+  try {
+    const cfg = getConfig();
+    if (!cfg.sheetId) return;
+    const ss = SpreadsheetApp.openById(cfg.sheetId);
+    const logSheet = ss.getSheetByName('System Change-Log');
+    if (!logSheet) return;
+
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      logSheet.appendRow([new Date().toISOString(), eventType, statusText, details]);
+      CacheService.getScriptCache().remove('tab_' + cfg.sheetId.slice(-8) + '_System Change-Log');
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (e) {
+    Logger.log('logToChangeLog error: ' + e.message);
+  }
+}
+
+function runHygieneSweep() {
+  const cfg = getConfig();
+  if (!cfg.sheetId) {
+    throw new Error('CONTROL_HUB_SHEET_ID is missing in Script Properties.');
+  }
+
+  const ss = SpreadsheetApp.openById(cfg.sheetId);
+  const indexSheet = ss.getSheetByName('Memory Index');
+  if (!indexSheet) throw new Error('Tab "Memory Index" not found.');
+
+  const indexText = indexSheet
+    .getDataRange()
+    .getDisplayValues()
+    .flat()
+    .join(' ')
+    .toLowerCase();
+
+  const now = Date.now();
+  const staleCutoffMs = STALE_DAYS * 24 * 60 * 60 * 1000;
+
+  const unindexedDatabase = [];
+  const staleProcessing = [];
+  const leftoverTests = [];
+
+  // 1. Scan Memory Processing System recursively (up to 3 levels), excluding history/
+  if (cfg.processingFolderId) {
+    const procFiles = [];
+    collectFilesRecursively(DriveApp.getFolderById(cfg.processingFolderId), '', 0, 3, procFiles, ['history']);
+    procFiles.forEach(function(entry) {
+      const f = entry.file;
+      const name = f.getName();
+      const ageMs = now - f.getLastUpdated().getTime();
+
+      if (/^(test_|auth_test)/i.test(name)) {
+        leftoverTests.push('[Processing] ' + entry.path);
+      } else if (ageMs > staleCutoffMs && name !== 'embeddings.json' && name !== 'topic_packages.json') {
+        const daysOld = Math.floor(ageMs / (24 * 60 * 60 * 1000));
+        staleProcessing.push(entry.path + ' (' + daysOld + 'd old)');
+      }
+    });
+  }
+
+  // 2. Scan Memory Database recursively (up to 3 levels), excluding Archive/
+  if (cfg.databaseFolderId) {
+    const dbFiles = [];
+    collectFilesRecursively(DriveApp.getFolderById(cfg.databaseFolderId), '', 0, 3, dbFiles, ['Archive']);
+    dbFiles.forEach(function(entry) {
+      const f = entry.file;
+      const name = f.getName();
+      const id = f.getId();
+
+      if (/^(test_|auth_test)/i.test(name)) {
+        leftoverTests.push('[Database] ' + entry.path);
+        return;
+      }
+
+      const isIndexed =
+        indexText.includes(name.toLowerCase()) ||
+        indexText.includes(id.toLowerCase());
+
+      if (!isIndexed) {
+        unindexedDatabase.push(entry.path);
+      }
+    });
+  }
+
+  const totalFlags =
+    unindexedDatabase.length + staleProcessing.length + leftoverTests.length;
+
+  const summaryParts = [];
+  if (unindexedDatabase.length) {
+    summaryParts.push('Unindexed DB (' + unindexedDatabase.length + '): ' + unindexedDatabase.slice(0, 15).join(', '));
+  }
+  if (staleProcessing.length) {
+    summaryParts.push('Stale Processing (' + staleProcessing.length + '): ' + staleProcessing.slice(0, 15).join(', '));
+  }
+  if (leftoverTests.length) {
+    summaryParts.push('Test Files (' + leftoverTests.length + '): ' + leftoverTests.slice(0, 15).join(', '));
+  }
+
+  const details = totalFlags === 0 ? 'Clean — no issues found.' : summaryParts.join(' | ');
+  const timestamp = new Date().toISOString();
+
+  logToChangeLog('Hygiene Sweep', totalFlags === 0 ? 'Clean' : totalFlags + ' Flagged', details);
+
+  const report = {
+    ok: true,
+    timestamp: timestamp,
+    totalFlags: totalFlags,
+    unindexedDatabase: unindexedDatabase,
+    staleProcessing: staleProcessing,
+    leftoverTests: leftoverTests,
+    details: details
+  };
+
+  Logger.log(JSON.stringify(report, null, 2));
+  return report;
+}
+
+function rebuildEmbeddings() {
+  const startMs = Date.now();
+  const cfg = getConfig();
+  if (!cfg.sheetId) throw new Error('CONTROL_HUB_SHEET_ID is missing in Script Properties.');
+  if (!cfg.processingFolderId) throw new Error('PROCESSING_FOLDER_ID is missing in Script Properties.');
+
+  const ss = SpreadsheetApp.openById(cfg.sheetId);
+  const sheet = ss.getSheetByName('Memory Index');
+  if (!sheet) throw new Error('Tab "Memory Index" not found.');
+
+  const values = sheet.getDataRange().getDisplayValues();
+  if (values.length < 2) {
+    return { ok: true, count: 0, message: 'Memory Index has no data rows.' };
+  }
+
+  const headers = values[0];
+  const rows = values.slice(1).filter(function(r) { return r.some(function(c) { return c.trim() !== ''; }); });
+
+  const pkgByKey = {};
+  try {
+    const pkgLoaded = apiLoadFile('topic_packages.json', 'processing');
+    if (pkgLoaded.ok && pkgLoaded.content && Array.isArray(pkgLoaded.content.packages)) {
+      pkgLoaded.content.packages.forEach(function(p) {
+        if (p && p.topicKey) pkgByKey[p.topicKey] = p;
+      });
+    }
+  } catch (e) {}
+
+  let existingMap = {};
+  try {
+    const existing = apiLoadFile('embeddings.json', 'processing');
+    if (existing.ok && existing.content && Array.isArray(existing.content.items)) {
+      existing.content.items.forEach(function(item) {
+        existingMap[item.sourceText] = item.embedding;
+      });
+    }
+  } catch (e) {}
+
+  const items = [];
+  let newlyEmbedded = 0;
+  let stoppedEarly = false;
+
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx];
+    const recordObj = {};
+    headers.forEach(function(h, colIdx) {
+      if (h) recordObj[h] = row[colIdx] || '';
+    });
+
+    const title = recordObj['Topic Title'] || recordObj['Title'] || '';
+    const pkg = pkgByKey[slugifyTopicKey(title)];
+
+    let sourceText = headers
+      .map(function(h, i) { return h && row[i] ? h + ': ' + row[i] : ''; })
+      .filter(Boolean)
+      .join(' | ');
+
+    if (pkg && pkg.summary) {
+      const facts = Array.isArray(pkg.keyFactsAndSpecs) ? pkg.keyFactsAndSpecs.slice(0, 6).join('; ') : '';
+      sourceText += ' | Summary: ' + pkg.summary + (facts ? ' | Key Facts: ' + facts : '');
+    }
+
+    if (!sourceText) continue;
+
+    let vector = existingMap[sourceText];
+    if (!vector) {
+      if (Date.now() - startMs > MAX_EXECUTION_MS) {
+        stoppedEarly = true;
+        break;
+      }
+      vector = getTextEmbedding(sourceText).map(function(v) { return Number(v.toFixed(5)); });
+      newlyEmbedded++;
+      Utilities.sleep(120);
+    }
+
+    items.push({
+      rowIndex: idx + 2,
+      sourceText: sourceText,
+      record: recordObj,
+      embedding: vector
+    });
+  }
+
+  const payload = {
+    updatedAt: new Date().toISOString(),
+    count: items.length,
+    items: items
+  };
+
+  apiSaveFile('embeddings.json', payload, 'processing');
+
+  return {
+    ok: true,
+    totalIndexed: items.length,
+    newlyEmbedded: newlyEmbedded,
+    reusedCachedVectors: items.length - newlyEmbedded,
+    stoppedEarly: stoppedEarly
+  };
+}
+
+function buildTopicPackages(maxUpdates) {
+  const startMs = Date.now();
+  const cfg = getConfig();
+  if (!cfg.sheetId) throw new Error('CONTROL_HUB_SHEET_ID is missing in Script Properties.');
+  if (!cfg.processingFolderId) throw new Error('PROCESSING_FOLDER_ID is missing in Script Properties.');
+  if (!cfg.geminiApiKey) throw new Error('GEMINI_API_KEY is missing in Script Properties.');
+
+  const ss = SpreadsheetApp.openById(cfg.sheetId);
+  const sheet = ss.getSheetByName('Memory Index');
+  if (!sheet) throw new Error('Tab "Memory Index" not found.');
+
+  const values = sheet.getDataRange().getDisplayValues();
+  if (values.length < 2) {
+    return { ok: true, totalTopics: 0, updatedCount: 0, skippedUnchanged: 0, remainingOutdated: 0 };
+  }
+
+  const headers = values[0];
+  const rows = values.slice(1).filter(function(r) { return r.some(function(c) { return c.trim() !== ''; }); });
+  const updateCap = typeof maxUpdates === 'number' && maxUpdates > 0 ? maxUpdates : 15;
+
+  let existingByKey = {};
+  try {
+    const loaded = apiLoadFile('topic_packages.json', 'processing');
+    if (loaded.ok && loaded.content && Array.isArray(loaded.content.packages)) {
+      loaded.content.packages.forEach(function(pkg) {
+        if (pkg && pkg.topicKey) existingByKey[pkg.topicKey] = pkg;
+      });
+    }
+  } catch (e) {}
+
+  const packages = [];
+  let updatedCount = 0;
+  let skippedUnchanged = 0;
+  let remainingOutdated = 0;
+
+  rows.forEach(function(row, idx) {
+    const rec = {};
+    headers.forEach(function(h, cIdx) {
+      if (h) rec[h] = (row[cIdx] || '').trim();
+    });
+
+    const title = rec['Topic Title'] || rec['Title'] || ('Row ' + (idx + 2));
+    const driveLink = rec['Drive Link'] || rec['Link'] || '';
+    const scope = rec['Canonical Scope'] || rec['Scope'] || '';
+    const linkedDocs = rec['Dependent / Linked Docs'] || rec['Linked Docs'] || '';
+    const status = rec['Status'] || '';
+    const lastUpdated = rec['Last Updated'] || '';
+    const topicKey = slugifyTopicKey(title);
+
+    const sourceText = extractLinkedDriveText(driveLink);
+    const fingerprint = computeSimpleHash(
+      [title, scope, linkedDocs, status, lastUpdated, sourceText.slice(0, 12000)].join('||')
+    );
+
+    const prev = existingByKey[topicKey];
+    if (prev && prev.fingerprint === fingerprint) {
+      packages.push(prev);
+      skippedUnchanged++;
+      return;
+    }
+
+    if (updatedCount >= updateCap || (Date.now() - startMs) > MAX_EXECUTION_MS) {
+      if (prev) packages.push(prev);
+      remainingOutdated++;
+      return;
+    }
+
+    const extracted = extractTopicPackageWithGemini({
+      title: title,
+      driveLink: driveLink,
+      scope: scope,
+      linkedDocs: linkedDocs,
+      status: status,
+      lastUpdated: lastUpdated,
+      sourceExcerpt: sourceText.slice(0, 14000)
+    });
+
+    packages.push(Object.assign({
+      topicKey: topicKey,
+      title: title,
+      driveLink: driveLink,
+      status: status,
+      lastUpdated: lastUpdated,
+      fingerprint: fingerprint,
+      packagedAt: new Date().toISOString()
+    }, extracted));
+
+    updatedCount++;
+    Utilities.sleep(250);
+  });
+
+  const output = {
+    updatedAt: new Date().toISOString(),
+    totalTopics: packages.length,
+    packages: packages
+  };
+
+  apiSaveFile('topic_packages.json', output, 'processing');
+
+  return {
+    ok: true,
+    totalTopics: packages.length,
+    updatedCount: updatedCount,
+    skippedUnchanged: skippedUnchanged,
+    remainingOutdated: remainingOutdated
+  };
+}
+
+function enrichPendingModels(appId, maxModels) {
+  const startMs = Date.now();
+  const targetApp = appId || 'models';
+  const cap = Math.min(Math.max(Number(maxModels) || 5, 1), 15);
+
+  const listRes = apiListModels('processing', targetApp);
+  if (!listRes.ok || !listRes.models.length) {
+    return { ok: true, appId: targetApp, processed: 0, results: [], message: 'No model files found.' };
+  }
+
+  // Load each model and rank by verificationQueue length (largest gaps first)
+  const candidates = [];
+  listRes.models.forEach(function(item) {
+    const loaded = apiGetModel(item.modelKey, 'processing', targetApp);
+    if (loaded.ok && loaded.model) {
+      const q = Array.isArray(loaded.model.verificationQueue) ? loaded.model.verificationQueue : [];
+      if (q.length > 0) {
+        candidates.push({
+          modelKey: item.modelKey,
+          modelName: loaded.model.modelName || item.modelKey,
+          category: loaded.model.category || 'general',
+          queue: q
+        });
+      }
+    }
+  });
+
+  candidates.sort(function(a, b) { return b.queue.length - a.queue.length; });
+  const batch = candidates.slice(0, cap);
+  const results = [];
+
+  for (let i = 0; i < batch.length; i++) {
+    if (Date.now() - startMs > MAX_EXECUTION_MS) break;
+    const c = batch[i];
+    const res = researchModelSpecs({
+      modelName: c.modelName,
+      category: c.category,
+      requestedFields: c.queue.slice(0, 12),
+      appId: targetApp,
+      folder: 'processing',
+      saveToStore: true
+    });
+    results.push({
+      modelKey: c.modelKey,
+      ok: Boolean(res.ok),
+      promotedCount: res.promotedFields ? res.promotedFields.length : 0,
+      error: res.error || null
+    });
+    Utilities.sleep(400);
+  }
+
+  let catalogSync = null;
+  if (results.some(function(r) { return r.ok && r.promotedCount > 0; }) && typeof syncProcessingModelsToCatalog === 'function') {
+    try {
+      catalogSync = syncProcessingModelsToCatalog(targetApp);
+    } catch (e) {
+      catalogSync = { ok: false, error: e.message };
+    }
+  }
+
+  logToChangeLog(
+    'Model Enrichment (' + targetApp + ')',
+    results.length + ' Processed',
+    results.map(function(r) { return r.modelKey + ' (+' + r.promotedCount + ')'; }).join(', ') || 'None pending'
+  );
+
+  return {
+    ok: true,
+    appId: targetApp,
+    candidatesFound: candidates.length,
+    processed: results.length,
+    results: results,
+    catalogSync: catalogSync
+  };
+}
+
+function runNightlyMaintenance() {
+  const startMs = Date.now();
+  const report = { startedAt: new Date().toISOString(), stages: {} };
+
+  try {
+    report.stages.topicPackages = buildTopicPackages(15);
+  } catch (e) {
+    report.stages.topicPackages = { ok: false, error: e.message };
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
+      report.stages.embeddings = rebuildEmbeddings();
+    } catch (e) {
+      report.stages.embeddings = { ok: false, error: e.message };
+    }
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
+      report.stages.hygieneSweep = runHygieneSweep();
+    } catch (e) {
+      report.stages.hygieneSweep = { ok: false, error: e.message };
+    }
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
+      report.stages.modelEnrichment = enrichPendingModels('gun-smith-studio', 3);
+    } catch (e) {
+      report.stages.modelEnrichment = { ok: false, error: e.message };
+    }
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
+      report.stages.photoScrape = scrapePendingModelPhotos('gun-smith-studio', 2);
+    } catch (e) {
+      report.stages.photoScrape = { ok: false, error: e.message };
+    }
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
+      if (typeof syncProcessingModelsToCatalog === 'function') {
+        report.stages.catalogSync = syncProcessingModelsToCatalog('gun-smith-studio');
+      }
+    } catch (e) {
+      report.stages.catalogSync = { ok: false, error: e.message };
+    }
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
+      if (typeof runChunkedCatalogRebuild === 'function') {
+        report.stages.catalogRebuild = runChunkedCatalogRebuild();
+      }
+    } catch (e) {
+      report.stages.catalogRebuild = { ok: false, error: e.message };
+    }
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
+      report.stages.projectStatusReport = { ok: true, reportUrl: generateProjectStatusReport() };
+    } catch (e) {
+      report.stages.projectStatusReport = { ok: false, error: e.message };
+    }
+  }
+
+  report.finishedAt = new Date().toISOString();
+  Logger.log(JSON.stringify(report, null, 2));
+  return report;
+}
+
+function setupTriggers() {
+  const existing = ScriptApp.getProjectTriggers();
+  let removed = 0;
+  existing.forEach(function(t) {
+    if (t.getHandlerFunction() === 'runNightlyMaintenance') {
+      ScriptApp.deleteTrigger(t);
+      removed++;
+    }
+  });
+
+  ScriptApp.newTrigger('runNightlyMaintenance')
+    .timeBased()
+    .everyDays(1)
+    .atHour(2)
+    .create();
+
+  logToChangeLog('Trigger Setup', 'Active', 'Installed daily 2:00 AM trigger for runNightlyMaintenance (replaced ' + removed + ').');
+
+  return {
+    ok: true,
+    handler: 'runNightlyMaintenance',
+    schedule: 'Daily at 02:00 (script timezone)',
+    replacedCount: removed
+  };
+}
+
+function listTriggers() {
+  const triggers = ScriptApp.getProjectTriggers().map(function(t) {
+    return {
+      handler: t.getHandlerFunction(),
+      eventType: String(t.getEventType()),
+      triggerSource: String(t.getTriggerSource()),
+      uniqueId: t.getUniqueId()
+    };
+  });
+  return { ok: true, count: triggers.length, triggers: triggers };
+}
+
+function computeSimpleHash(str) {
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(str || ''));
+  return digest.map(function(b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('').slice(0, 16);
+}
+
+function extractLinkedDriveText(url) {
+  const match = String(url || '').match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (!match || !match[1]) return '';
+
+  const id = match[1];
+  try {
+    const file = DriveApp.getFileById(id);
+    const mime = file.getMimeType();
+
+    if (mime === MimeType.GOOGLE_DOCS) {
+      return DocumentApp.openById(id).getBody().getText() || '';
+    }
+    if (mime === MimeType.GOOGLE_SHEETS) {
+      const ss = SpreadsheetApp.openById(id);
+      return ss.getSheets().slice(0, 4).map(function(sh) {
+        const vals = sh.getDataRange().getDisplayValues().slice(0, 60);
+        return 'Tab: ' + sh.getName() + '\n' + vals.map(function(r) { return r.join(' | '); }).join('\n');
+      }).join('\n\n');
+    }
+    if (mime === MimeType.FOLDER) {
+      const folder = DriveApp.getFolderById(id);
+      const files = folder.getFiles();
+      const names = [];
+      let count = 0;
+      while (files.hasNext() && count < 25) {
+        const f = files.next();
+        names.push(f.getName() + ' (' + f.getMimeType() + ')');
+        count++;
+      }
+      return 'Folder contents:\n' + names.join('\n');
+    }
+    if (mime === 'application/json' || mime.indexOf('text/') === 0) {
+      return file.getBlob().getDataAsString().slice(0, 14000);
+    }
+  } catch (e) {
+    return 'Unable to read linked item: ' + e.message;
+  }
+
+  return '';
+}
+
+function extractTopicPackageWithGemini(meta) {
+  const prompt = [
+    'Create a structured info package for this memory topic using ONLY the provided metadata and document text.',
+    'Return ONLY valid JSON with these exact keys:',
+    '{',
+    '  "summary": "3-5 concise sentences summarizing the topic and current state",',
+    '  "keyFactsAndSpecs": ["specific fact, model, rule, date, or parameter"],',
+    '  "linkedDocs": ["referenced document or guide name"],',
+    '  "openGapsOrConflicts": ["missing detail, pending item, or noted conflict"]',
+    '}',
+    '',
+    'Topic Title: ' + meta.title,
+    'Status: ' + meta.status,
+    'Last Updated: ' + meta.lastUpdated,
+    'Scope: ' + meta.scope,
+    'Linked Docs Field: ' + meta.linkedDocs,
+    '',
+    'Source Excerpt:',
+    meta.sourceExcerpt || '(No linked document text available; rely on Scope and Linked Docs Field.)'
+  ].join('\n');
+
+  const gen = callGeminiGenerate(prompt, {
+    maxOutputTokens: 700,
+    responseMimeType: 'application/json'
+  });
+
+  if (!gen.ok) {
+    return {
+      summary: meta.scope || meta.title,
+      keyFactsAndSpecs: [],
+      linkedDocs: meta.linkedDocs ? meta.linkedDocs.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : [],
+      openGapsOrConflicts: ['Extraction fallback: ' + gen.error]
+    };
+  }
+
+  try {
+    return JSON.parse(gen.text);
+  } catch (e) {
+    return {
+      summary: gen.text,
+      keyFactsAndSpecs: [],
+      linkedDocs: [],
+      openGapsOrConflicts: []
+    };
+  }
+}

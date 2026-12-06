@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      :root {
+        --bg: #0b1120;
+        --panel: #111827;
+        --panel-alt: #1f2937;
+        --border: #374151;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --accent: #3b82f6;
+        --accent-hover: #2563eb;
+        --ok: #34d399;
+        --warn: #fbbf24;
+        --err: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        margin: 0;
+        padding: 20px;
+        line-height: 1.45;
+      }
+      .container {
+        max-width: 1240px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      .header h1 {
+        margin: 0;
+        font-size: 22px;
+        letter-spacing: -0.02em;
+      }
+      .badge-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .badge {
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: var(--panel-alt);
+        border: 1px solid var(--border);
+        color: var(--muted);
+      }
+      .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); }
+      .badge.err { color: var(--err); border-color: rgba(248, 113, 113, 0.35); }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: 1.35fr 1fr;
+        gap: 18px;
+      }
+      @media (max-width: 920px) {
+        .grid-2 { grid-template-columns: 1fr; }
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 18px;
+      }
+      .card h2 {
+        margin: 0 0 12px 0;
+        font-size: 15px;
+        font-weight: 600;
+        color: #e5e7eb;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .kpi-strip {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 12px;
+      }
+      .kpi {
+        background: var(--panel-alt);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px 14px;
+      }
+      .kpi-label {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+      .kpi-value {
+        font-size: 18px;
+        font-weight: 700;
+        margin-top: 4px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .kpi-sub {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 2px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      input[type="text"], select {
+        padding: 9px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 13px;
+      }
+      input[type="text"] { flex: 1; min-width: 200px; }
+      input[type="text"]:focus, select:focus {
+        outline: none;
+        border-color: var(--accent);
+      }
+      button {
+        padding: 8px 14px;
+        background: var(--accent);
+        color: #fff;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 600;
+        transition: background 0.15s;
+      }
+      button:hover:not(:disabled) { background: var(--accent-hover); }
+      button.secondary {
+        background: var(--panel-alt);
+        border: 1px solid var(--border);
+        color: var(--text);
+      }
+      button.secondary:hover:not(:disabled) { background: #2c384b; }
+      button.active-tab {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button:disabled { opacity: 0.55; cursor: not-allowed; }
+      .ops-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .console {
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 12px;
+        font-size: 12.5px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 260px;
+        overflow-y: auto;
+        color: #d1d5db;
+      }
+      .report-viewer {
+        margin-top: 12px;
+        max-height: 460px;
+      }
+      .report-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 8px;
+        font-size: 12.5px;
+      }
+      .answer-box {
+        margin-top: 12px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: none;
+      }
+      .answer-text {
+        white-space: pre-wrap;
+        font-size: 13.5px;
+        color: #f3f4f6;
+      }
+      .source-list {
+        margin-top: 12px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .source-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 6px;
+        background: var(--panel-alt);
+        border: 1px solid var(--border);
+        font-size: 12px;
+        color: #93c5fd;
+        text-decoration: none;
+      }
+      .source-chip:hover { border-color: var(--accent); }
+      .score-pill {
+        color: var(--ok);
+        font-family: ui-monospace, monospace;
+        font-size: 11px;
+      }
+      .checkbox-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12.5px;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .meta { font-size: 12.5px; color: var(--muted); }
+      .table-wrap {
+        margin-top: 12px;
+        overflow-x: auto;
+        max-height: 500px;
+        overflow-y: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+      }
+      th, td {
+        padding: 9px 11px;
+        text-align: left;
+        border-bottom: 1px solid #273244;
+        vertical-align: top;
+      }
+      th {
+        background: var(--bg);
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        color: #93c5fd;
+        white-space: nowrap;
+      }
+      tr:hover td { background: #1a2436; }
+      a { color: #60a5fa; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .ok-text { color: var(--ok); }
+      .warn-text { color: var(--warn); }
+      .err-text { color: var(--err); }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="header">
+        <h1>AI Memory Backend Dashboard</h1>
+        <div class="badge-row" id="status-badges">
+          <span class="badge">Connecting...</span>
+        </div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi">
+          <div class="kpi-label">Control Hub</div>
+          <div class="kpi-value" id="kpi-sheet">—</div>
+          <div class="kpi-sub" id="kpi-tabs">Loading tabs...</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Indexed Topics</div>
+          <div class="kpi-value" id="kpi-count">—</div>
+          <div class="kpi-sub" id="kpi-active">Active vs Archived</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Folders</div>
+          <div class="kpi-value" id="kpi-proc">—</div>
+          <div class="kpi-sub" id="kpi-db">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Primary Model</div>
+          <div class="kpi-value" id="kpi-model">—</div>
+          <div class="kpi-sub" id="kpi-fallbacks">—</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>
+            <span>Query Memory (RAG &amp; Semantic Search)</span>
+            <span class="meta" id="query-meta"></span>
+          </h2>
+          <div class="toolbar">
+            <input type="text" id="query-input" placeholder="Ask a grounded question or run semantic search..." onkeydown="if(event.key==='Enter') runQuery();" />
+            <select id="query-mode">
+              <option value="grounded">Ask Grounded</option>
+              <option value="semantic">Semantic Search</option>
+            </select>
+            <select id="query-topk" title="Max results">
+              <option value="5">Top 5</option>
+              <option value="8" selected>Top 8</option>
+              <option value="12">Top 12</option>
+            </select>
+            <button id="query-btn" onclick="runQuery()">Run</button>
+          </div>
+          <div style="margin-top:8px;">
+            <label class="checkbox-label">
+              <input type="checkbox" id="include-archived" />
+              Include Superseded / Archived records
+            </label>
+          </div>
+          <div id="answer-box" class="answer-box">
+            <div id="answer-text" class="answer-text"></div>
+            <div id="source-list" class="source-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>Backend Operations</span>
+            <span class="meta" id="ops-status">Idle</span>
+          </h2>
+          <div class="ops-grid">
+            <button class="secondary" id="btn-hygiene" onclick="runOp('runHygieneSweep', 'btn-hygiene')">Run Hygiene Sweep</button>
+            <button class="secondary" id="btn-packages" onclick="runOp('buildTopicPackages', 'btn-packages')">Build Topic Packages</button>
+            <button class="secondary" id="btn-embed" onclick="runOp('rebuildEmbeddings', 'btn-embed')">Rebuild Embeddings</button>
+            <button class="secondary" id="btn-gemini" onclick="runOp('testGeminiCall', 'btn-gemini')">Test Gemini API</button>
+            <button class="secondary" id="btn-enrich-models" onclick="runOp('enrichPendingModels', 'btn-enrich-models')">Enrich Pending Models</button>
+            <button class="secondary" id="btn-scrape-photos" onclick="runOp('scrapePendingModelPhotos', 'btn-scrape-photos')">Scrape Model Photos</button>
+            <button class="secondary" id="btn-sync-catalog" onclick="runOp('syncProcessingModelsToCatalog', 'btn-sync-catalog')">Sync Models to Catalog</button>
+            <button class="secondary" id="btn-rebuild-catalog" onclick="runOp('runChunkedCatalogRebuild', 'btn-rebuild-catalog')">Rebuild GSS Catalog</button>
+            <button class="secondary" id="btn-dispatch-jobs" onclick="runOp('dispatchCloudRunJobs', 'btn-dispatch-jobs')">Dispatch Cloud Run Jobs</button>
+            <button class="secondary" id="btn-status-report" onclick="runOp('generateProjectStatusReport', 'btn-status-report')">Generate Status Report</button>
+          </div>
+          <div class="console" id="ops-console">Ready. Select an operation above to run against your backend.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Live Status Report Viewer</span>
+          <span class="meta" id="status-report-meta">Not loaded</span>
+        </h2>
+        <div class="toolbar">
+          <button class="secondary active-tab" id="btn-view-json" onclick="setReportView('json')">JSON State</button>
+          <button class="secondary" id="btn-view-md" onclick="setReportView('markdown')">Markdown Report</button>
+          <button id="btn-load-report" onclick="loadStatusReportViewer(false)">Load Live State</button>
+          <button class="secondary" id="btn-save-report" onclick="loadStatusReportViewer(true)">Refresh &amp; Save to Drive</button>
+          <button class="secondary" id="btn-copy-report" onclick="copyReportContent()" disabled>Copy</button>
+        </div>
+        <div class="report-links" id="status-report-links"></div>
+        <div class="console report-viewer" id="status-report-viewer">Loading live status report...</div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Gemini Context Bundle</span>
+          <span class="meta" id="gemini-context-meta">Not loaded</span>
+        </h2>
+        <div class="toolbar">
+          <select id="gemini-context-limit" title="Max pending jobs">
+            <option value="10">10 Pending Jobs</option>
+            <option value="25" selected>25 Pending Jobs</option>
+            <option value="50">50 Pending Jobs</option>
+          </select>
+          <button id="btn-load-gemini-ctx" onclick="loadGeminiContext(false)">Load Context Bundle</button>
+          <button class="secondary" id="btn-refresh-gemini-ctx" onclick="loadGeminiContext(true)">Refresh &amp; Save Report</button>
+          <button class="secondary" id="btn-copy-gemini-ctx" onclick="copyGeminiContext()" disabled>Copy JSON</button>
+        </div>
+        <div class="console report-viewer" id="gemini-context-viewer">Click "Load Context Bundle" to inspect or copy the combined status, schema, pending jobs, and topic packages payload.</div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Control Hub Explorer</span>
+          <span class="meta" id="row-count">Loading...</span>
+        </h2>
+        <div class="toolbar" style="margin-bottom:10px;" id="tab-buttons">
+          <button class="secondary active-tab" data-tab="Memory Index" onclick="switchTab('Memory Index', this)">Memory Index</button>
+          <button class="secondary" data-tab="System Change-Log" onclick="switchTab('System Change-Log', this)">System Change-Log</button>
+          <button class="secondary" data-tab="Unverified &amp; Conflicts" onclick="switchTab('Unverified & Conflicts', this)">Unverified &amp; Conflicts</button>
+          <button class="secondary" data-tab="Short-Term Memory" onclick="switchTab('Short-Term Memory', this)">Short-Term Memory</button>
+          <button class="secondary" data-tab="Entity-Relation Graph" onclick="switchTab('Entity-Relation Graph', this)">Entity-Relation Graph</button>
+        </div>
+        <div class="toolbar">
+          <input type="text" id="search-input" placeholder="Filter current tab (title, scope, status, date)..." oninput="filterTable()" />
+          <select id="status-filter" onchange="filterTable()">
+            <option value="all">All Statuses</option>
+            <option value="active">Active Only</option>
+            <option value="archived">Archived / Superseded</option>
+          </select>
+          <button class="secondary" id="refresh-btn" onclick="loadTab(currentTab, true)">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table id="memory-table">
+            <thead id="table-head"></thead>
+            <tbody id="table-body">
+              <tr><td class="meta">Loading Memory Index...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let currentTab = 'Memory Index';
+      let allHeaders = [];
+      let allRows = [];
+      let statusReportData = null;
+      let statusReportMode = 'json';
+      let geminiContextData = null;
+
+      initDashboard();
+
+      function initDashboard() {
+        loadSystemStatus();
+        loadTab('Memory Index', false);
+        loadStatusReportViewer(false);
+      }
+
+      function loadStatusReportViewer(refreshDrive) {
+        const loadBtn = document.getElementById('btn-load-report');
+        const saveBtn = document.getElementById('btn-save-report');
+        const copyBtn = document.getElementById('btn-copy-report');
+        const metaEl = document.getElementById('status-report-meta');
+        const viewerEl = document.getElementById('status-report-viewer');
+
+        loadBtn.disabled = true;
+        saveBtn.disabled = true;
+        copyBtn.disabled = true;
+        metaEl.textContent = refreshDrive ? 'Refreshing & saving to Drive...' : 'Loading live state...';
+        viewerEl.textContent = refreshDrive
+          ? 'Collecting live state and updating Drive files...'
+          : 'Collecting live state across Cloud Run, Drive, and Control Hub...';
+
+        google.script.run
+          .withSuccessHandler(res => {
+            loadBtn.disabled = false;
+            saveBtn.disabled = false;
+            if (!res || !res.ok) {
+              metaEl.textContent = 'Error';
+              viewerEl.textContent = 'Error: ' + ((res && res.error) || 'Failed to load status report.');
+              return;
+            }
+            statusReportData = res;
+            copyBtn.disabled = false;
+            metaEl.textContent = 'Generated ' + new Date(res.generatedAt).toLocaleString();
+            renderReportLinks(res);
+            renderReportView();
+          })
+          .withFailureHandler(err => {
+            loadBtn.disabled = false;
+            saveBtn.disabled = false;
+            metaEl.textContent = 'Failed';
+            viewerEl.textContent = 'Script Error: ' + err.message;
+          })
+          .getStatusReportPayload({ refresh: Boolean(refreshDrive), format: 'both' });
+      }
+
+      function setReportView(mode) {
+        statusReportMode = mode;
+        document.getElementById('btn-view-json').classList.toggle('active-tab', mode === 'json');
+        document.getElementById('btn-view-md').classList.toggle('active-tab', mode === 'markdown');
+        renderReportView();
+      }
+
+      function renderReportView() {
+        const viewerEl = document.getElementById('status-report-viewer');
+        if (!statusReportData) return;
+        if (statusReportMode === 'markdown') {
+          viewerEl.textContent = statusReportData.markdown || '';
+        } else {
+          viewerEl.textContent = JSON.stringify(statusReportData.state || {}, null, 2);
+        }
+      }
+
+      function renderReportLinks(res) {
+        const linksEl = document.getElementById('status-report-links');
+        const parts = [];
+        if (res.reportUrl) {
+          parts.push(`<a href="${escapeHtml(res.reportUrl)}" target="_blank" rel="noopener">Open Markdown in Drive</a>`);
+        }
+        if (res.jsonUrl) {
+          parts.push(`<a href="${escapeHtml(res.jsonUrl)}" target="_blank" rel="noopener">Open JSON Snapshot in Drive</a>`);
+        }
+        linksEl.innerHTML = parts.join('');
+      }
+
+      function copyReportContent() {
+        if (!statusReportData) return;
+        const text = statusReportMode === 'markdown'
+          ? (statusReportData.markdown || '')
+          : JSON.stringify(statusReportData.state || {}, null, 2);
+        const copyBtn = document.getElementById('btn-copy-report');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+          });
+        }
+      }
+
+      function loadGeminiContext(refreshDrive) {
+        const loadBtn = document.getElementById('btn-load-gemini-ctx');
+        const refreshBtn = document.getElementById('btn-refresh-gemini-ctx');
+        const copyBtn = document.getElementById('btn-copy-gemini-ctx');
+        const limit = Number(document.getElementById('gemini-context-limit').value) || 25;
+        const metaEl = document.getElementById('gemini-context-meta');
+        const viewerEl = document.getElementById('gemini-context-viewer');
+
+        loadBtn.disabled = true;
+        refreshBtn.disabled = true;
+        copyBtn.disabled = true;
+        metaEl.textContent = refreshDrive ? 'Refreshing report & bundling...' : 'Bundling context...';
+        viewerEl.textContent = 'Loading status report, schema.json, pending jobs, and topic packages...';
+
+        google.script.run
+          .withSuccessHandler(res => {
+            loadBtn.disabled = false;
+            refreshBtn.disabled = false;
+            if (!res || !res.ok) {
+              metaEl.textContent = 'Error';
+              viewerEl.textContent = 'Error: ' + ((res && res.error) || 'Failed to load Gemini context.');
+              return;
+            }
+            geminiContextData = res;
+            copyBtn.disabled = false;
+            const jobCount = res.pendingJobs && typeof res.pendingJobs.returned === 'number'
+              ? res.pendingJobs.returned
+              : 0;
+            const pkgCount = Array.isArray(res.topicPackages) ? res.topicPackages.length : 0;
+            metaEl.textContent = `${jobCount} jobs • ${pkgCount} topic packages • ${new Date(res.generatedAt).toLocaleString()}`;
+            viewerEl.textContent = JSON.stringify(res, null, 2);
+          })
+          .withFailureHandler(err => {
+            loadBtn.disabled = false;
+            refreshBtn.disabled = false;
+            metaEl.textContent = 'Failed';
+            viewerEl.textContent = 'Script Error: ' + err.message;
+          })
+          .getGeminiContextPayload({ refresh: Boolean(refreshDrive), limit: limit });
+      }
+
+      function copyGeminiContext() {
+        if (!geminiContextData) return;
+        const text = JSON.stringify(geminiContextData, null, 2);
+        const copyBtn = document.getElementById('btn-copy-gemini-ctx');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = 'Copy JSON'; }, 1500);
+          });
+        }
+      }
+
+      function loadSystemStatus() {
+        google.script.run
+          .withSuccessHandler(data => {
+            const badges = document.getElementById('status-badges');
+            if (!data || !data.ok) {
+              badges.innerHTML = `<span class="badge err">Error: ${escapeHtml((data && data.message) || 'Unknown')}</span>`;
+              return;
+            }
+            badges.innerHTML = `
+              <span class="badge ok">API Online</span>
+              <span class="badge ${data.hasApiKey ? 'ok' : 'err'}">Gemini Key: ${data.hasApiKey ? 'Set' : 'Missing'}</span>
+              <span class="badge ${data.hasApiToken ? 'ok' : 'err'}">Token: ${data.hasApiToken ? 'Set' : 'Missing'}</span>
+            `;
+            document.getElementById('kpi-sheet').textContent = data.spreadsheetName || '—';
+            document.getElementById('kpi-tabs').textContent = `${(data.tabs || []).length} tabs connected`;
+            document.getElementById('kpi-proc').textContent = data.processingFolder || '—';
+            document.getElementById('kpi-db').textContent = 'DB: ' + (data.databaseFolder || '—');
+            const models = data.models || [];
+            document.getElementById('kpi-model').textContent = models[0] || '—';
+            document.getElementById('kpi-fallbacks').textContent = models.length > 1
+              ? 'Fallbacks: ' + models.slice(1).join(', ')
+              : 'No fallbacks';
+          })
+          .withFailureHandler(err => {
+            document.getElementById('status-badges').innerHTML =
+              `<span class="badge err">Script Error: ${escapeHtml(err.message)}</span>`;
+          })
+          .getSystemStatus();
+      }
+
+      function switchTab(tabName, btnEl) {
+        currentTab = tabName;
+        document.querySelectorAll('#tab-buttons button').forEach(b => b.classList.remove('active-tab'));
+        if (btnEl) btnEl.classList.add('active-tab');
+        document.getElementById('status-filter').style.display =
+          tabName === 'Memory Index' ? 'inline-block' : 'none';
+        loadTab(tabName, false);
+      }
+
+      function loadTab(tabName, skipCache) {
+        const btn = document.getElementById('refresh-btn');
+        const countEl = document.getElementById('row-count');
+        btn.disabled = true;
+        countEl.textContent = 'Loading...';
+
+        google.script.run
+          .withSuccessHandler(res => {
+            btn.disabled = false;
+            if (!res || !res.ok) {
+              document.getElementById('table-body').innerHTML =
+                `<tr><td class="err-text">Error: ${escapeHtml((res && (res.error || res.message)) || 'Failed to load tab')}</td></tr>`;
+              countEl.textContent = 'Error';
+              return;
+            }
+            allHeaders = res.headers || [];
+            allRows = res.rows || [];
+
+            if (tabName === 'System Change-Log') {
+              allRows = allRows.slice().reverse();
+            }
+
+            if (tabName === 'Memory Index') {
+              const statusIdx = allHeaders.indexOf('Status');
+              let activeCount = 0;
+              allRows.forEach(r => {
+                const st = statusIdx !== -1 ? String(r[statusIdx] || '').toLowerCase() : '';
+                if (!st.includes('archived') && !st.includes('superseded')) activeCount++;
+              });
+              document.getElementById('kpi-count').textContent = String(allRows.length);
+              document.getElementById('kpi-active').textContent = `${activeCount} active / ${allRows.length - activeCount} archived`;
+            }
+
+            renderHeader(allHeaders);
+            filterTable();
+          })
+          .withFailureHandler(err => {
+            btn.disabled = false;
+            document.getElementById('table-body').innerHTML =
+              `<tr><td class="err-text">Script Error: ${escapeHtml(err.message)}</td></tr>`;
+            countEl.textContent = 'Error';
+          })
+          .apiGetTab(tabName, Boolean(skipCache));
+      }
+
+      function renderHeader(headers) {
+        document.getElementById('table-head').innerHTML =
+          '<tr>' + headers.map(h => `<th>${escapeHtml(h)}</th>`).join('') + '</tr>';
+      }
+
+      function filterTable() {
+        const query = document.getElementById('search-input').value.trim().toLowerCase();
+        const statusFilter = document.getElementById('status-filter').value;
+        const statusIdx = allHeaders.indexOf('Status');
+
+        const filtered = allRows.filter(row => {
+          if (currentTab === 'Memory Index' && statusIdx !== -1 && statusFilter !== 'all') {
+            const st = String(row[statusIdx] || '').toLowerCase();
+            const isArch = st.includes('archived') || st.includes('superseded');
+            if (statusFilter === 'active' && isArch) return false;
+            if (statusFilter === 'archived' && !isArch) return false;
+          }
+          if (!query) return true;
+          return row.some(cell => String(cell || '').toLowerCase().includes(query));
+        });
+
+        renderRows(filtered);
+        document.getElementById('row-count').textContent =
+          `${currentTab}: showing ${filtered.length} of ${allRows.length}`;
+      }
+
+      function renderRows(rows) {
+        const tbody = document.getElementById('table-body');
+        if (!rows.length) {
+          tbody.innerHTML = `<tr><td colspan="${Math.max(allHeaders.length, 1)}" class="meta">No matching entries found.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows.slice(0, 250).map(row => {
+          const cells = row.map(cell => `<td>${formatCell(cell)}</td>`).join('');
+          return `<tr>${cells}</tr>`;
+        }).join('');
+      }
+
+      function formatCell(text) {
+        const raw = String(text || '').trim();
+        if (/^https?:\/\/\S+$/i.test(raw)) {
+          return `<a href="${escapeHtml(raw)}" target="_blank" rel="noopener">Open Link</a>`;
+        }
+        return escapeHtml(raw);
+      }
+
+      function runQuery() {
+        const q = document.getElementById('query-input').value.trim();
+        if (!q) return;
+
+        const mode = document.getElementById('query-mode').value;
+        const topK = Number(document.getElementById('query-topk').value) || 8;
+        const includeArchived = document.getElementById('include-archived').checked;
+
+        const btn = document.getElementById('query-btn');
+        const box = document.getElementById('answer-box');
+        const textEl = document.getElementById('answer-text');
+        const srcEl = document.getElementById('source-list');
+        const metaEl = document.getElementById('query-meta');
+
+        btn.disabled = true;
+        box.style.display = 'block';
+        textEl.className = 'answer-text meta';
+        textEl.textContent = mode === 'grounded' ? 'Searching memory and generating grounded answer...' : 'Running semantic search...';
+        srcEl.innerHTML = '';
+        metaEl.textContent = 'Running...';
+
+        const onFail = err => {
+          btn.disabled = false;
+          metaEl.textContent = 'Error';
+          textEl.className = 'answer-text err-text';
+          textEl.textContent = 'Script Error: ' + err.message;
+        };
+
+        if (mode === 'grounded') {
+          google.script.run
+            .withSuccessHandler(res => {
+              btn.disabled = false;
+              if (!res || !res.ok) {
+                metaEl.textContent = 'Error';
+                textEl.className = 'answer-text err-text';
+                textEl.textContent = (res && (res.error || res.message)) || 'Grounded query failed.';
+                return;
+              }
+              metaEl.textContent = `${res.model || 'Gemini'} • ${res.sourcesUsed || 0} sources`;
+              textEl.className = 'answer-text';
+              textEl.textContent = res.answer || '';
+              srcEl.innerHTML = (res.sources || []).map(s => {
+                const label = `${escapeHtml(s.title)} <span class="score-pill">${s.score}</span>`;
+                return s.driveLink
+                  ? `<a class="source-chip" href="${escapeHtml(s.driveLink)}" target="_blank" rel="noopener">${label}</a>`
+                  : `<span class="source-chip">${label}</span>`;
+              }).join('');
+            })
+            .withFailureHandler(onFail)
+            .askGroundedQuestion(q, topK, 0.15, { includeArchived: includeArchived });
+        } else {
+          google.script.run
+            .withSuccessHandler(res => {
+              btn.disabled = false;
+              if (!res || !res.ok) {
+                metaEl.textContent = 'Error';
+                textEl.className = 'answer-text err-text';
+                textEl.textContent = (res && (res.error || res.message)) || 'Search failed.';
+                return;
+              }
+              metaEl.textContent = `${res.count || 0} matches`;
+              textEl.className = 'answer-text';
+              textEl.textContent = (res.matches || []).map((m, i) => {
+                const rec = m.record || {};
+                const title = rec['Topic Title'] || rec['Title'] || ('Row ' + m.rowIndex);
+                const scope = rec['Canonical Scope'] || rec['Scope'] || '';
+                return `${i + 1}. [${m.score}] ${title}\n   ${scope}`;
+              }).join('\n\n') || 'No matches found.';
+
+              srcEl.innerHTML = (res.matches || []).map(m => {
+                const rec = m.record || {};
+                const title = rec['Topic Title'] || rec['Title'] || ('Row ' + m.rowIndex);
+                const link = rec['Drive Link'] || rec['Link'] || '';
+                const label = `${escapeHtml(title)} <span class="score-pill">${m.score}</span>`;
+                return link
+                  ? `<a class="source-chip" href="${escapeHtml(link)}" target="_blank" rel="noopener">${label}</a>`
+                  : `<span class="source-chip">${label}</span>`;
+              }).join('');
+            })
+            .withFailureHandler(onFail)
+            .apiSemanticSearch(q, topK, 0.15, { includeArchived: includeArchived });
+        }
+      }
+
+      function runOp(fnName, btnId) {
+        const btn = document.getElementById(btnId);
+        const consoleEl = document.getElementById('ops-console');
+        const statusEl = document.getElementById('ops-status');
+
+        btn.disabled = true;
+        statusEl.textContent = `Running ${fnName}...`;
+        consoleEl.textContent = `[${new Date().toLocaleTimeString()}] Running ${fnName}...`;
+
+        const runner = google.script.run
+          .withSuccessHandler(res => {
+            btn.disabled = false;
+            if (fnName === 'generateProjectStatusReport') {
+              const ok = typeof res === 'string' ? Boolean(res) : Boolean(res && res.ok);
+              statusEl.textContent = ok ? 'Done' : 'Error';
+              consoleEl.textContent = typeof res === 'string'
+                ? JSON.stringify({ ok: true, reportUrl: res }, null, 2)
+                : JSON.stringify(res, null, 2);
+              return;
+            }
+            const isSuccess = Boolean(res && (res.ok || res.status === 'rebuilt' || res.status === 'saved'));
+            statusEl.textContent = isSuccess ? 'Done' : 'Error';
+            consoleEl.textContent = JSON.stringify(res, null, 2);
+            if ((fnName === 'runHygieneSweep' || fnName === 'dispatchCloudRunJobs' || fnName === 'enrichPendingModels') && currentTab === 'System Change-Log') {
+              loadTab('System Change-Log', true);
+            }
+          })
+          .withFailureHandler(err => {
+            btn.disabled = false;
+            statusEl.textContent = 'Failed';
+            consoleEl.textContent = 'Script Error: ' + err.message;
+          });
+
+        if (fnName === 'buildTopicPackages') {
+          runner.buildTopicPackages(15);
+        } else if (fnName === 'runHygieneSweep') {
+          runner.runHygieneSweep();
+        } else if (fnName === 'rebuildEmbeddings') {
+          runner.rebuildEmbeddings();
+        } else if (fnName === 'testGeminiCall') {
+          runner.testGeminiCall();
+        } else if (fnName === 'enrichPendingModels') {
+          runner.enrichPendingModels('gun-smith-studio', 5);
+        } else if (fnName === 'scrapePendingModelPhotos') {
+          runner.scrapePendingModelPhotos('gun-smith-studio', 3);
+        } else if (fnName === 'syncProcessingModelsToCatalog') {
+          runner.syncProcessingModelsToCatalog('gun-smith-studio');
+        } else if (fnName === 'runChunkedCatalogRebuild') {
+          runner.runChunkedCatalogRebuild();
+        } else if (fnName === 'dispatchCloudRunJobs') {
+          runner.dispatchCloudRunJobs(10, 'auto');
+        } else if (fnName === 'generateProjectStatusReport') {
+          runner.generateProjectStatusReport();
+        }
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+    </script>
+  </body>
+</html>
