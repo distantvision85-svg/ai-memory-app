@@ -30,3 +30,8 @@ jobs:
 
       - name: Push code to Apps Script
         run: clasp push --force
+
+      - name: Update live Web App deployment
+        env:
+          DEPLOYMENT_ID: ${{ secrets.DEPLOYMENT_ID }}
+        run: clasp deploy -i "$DEPLOYMENT_ID" -d "GitHub Actions ${{ github.sha }}"
