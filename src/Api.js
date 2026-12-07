@@ -7,7 +7,7 @@ function doPost(e) {
     const providedToken = String((body && body.token) || params.token || '').trim();
 
     if (queryAction && !body.action) {
-      if (cfg.apiToken && providedToken !== cfg.apiToken) {
+      if (!cfg.apiToken || providedToken !== cfg.apiToken) {
         return jsonOut({ ok: false, error: 'Unauthorized: invalid token.' });
       }
       return handleCatalogPost_(queryAction, body);
