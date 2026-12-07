@@ -23,10 +23,10 @@ function rebuildCategoryShards() {
   lock.waitLock(30000);
   try {
     const appsFolder = DriveApp.getFolderById(SHARD_CONFIG.APPS_FOLDER_ID);
-    const dbFiles = appsFolder.getFilesByName(SHARD_CONFIG.DB_FILENAME);
-    if (!dbFiles.hasNext()) return { status: 'skipped', reason: 'missing_db' };
+    const dbFile = getNewestFileByName_(appsFolder, SHARD_CONFIG.DB_FILENAME);
+    if (!dbFile) return { status: 'skipped', reason: 'missing_db' };
 
-    const db = JSON.parse(dbFiles['next']().getBlob().getDataAsString('UTF-8'));
+    const db = JSON.parse(dbFile.getBlob().getDataAsString('UTF-8'));
     const entries = Array.isArray(db.encyclopedia_entries) ? db.encyclopedia_entries : [];
     const catalogsFolder = getOrCreateSubfolder_(SHARD_CONFIG.APPS_FOLDER_ID, SHARD_CONFIG.CATALOGS_SUBFOLDER_NAME);
     const nowIso = new Date().toISOString();
@@ -84,15 +84,13 @@ function rebuildCategoryShards() {
 
 function syncCatalogShardsIfStale_() {
   const appsFolder = DriveApp.getFolderById(SHARD_CONFIG.APPS_FOLDER_ID);
-  const dbFiles = appsFolder.getFilesByName(SHARD_CONFIG.DB_FILENAME);
-  if (!dbFiles.hasNext()) return { status: 'skipped', reason: 'missing_db' };
-  const dbUpdated = dbFiles['next']().getLastUpdated().getTime();
+  const dbFile = getNewestFileByName_(appsFolder, SHARD_CONFIG.DB_FILENAME);
+  if (!dbFile) return { status: 'skipped', reason: 'missing_db' };
+  const dbUpdated = dbFile.getLastUpdated().getTime();
 
   const catalogsFolder = getOrCreateSubfolder_(SHARD_CONFIG.APPS_FOLDER_ID, SHARD_CONFIG.CATALOGS_SUBFOLDER_NAME);
-  const manifestFiles = catalogsFolder.getFilesByName(SHARD_CONFIG.MANIFEST_NAME);
-  const manifestUpdated = manifestFiles.hasNext()
-    ? manifestFiles['next']().getLastUpdated().getTime()
-    : 0;
+  const manifestFile = getNewestFileByName_(catalogsFolder, SHARD_CONFIG.MANIFEST_NAME);
+  const manifestUpdated = manifestFile ? manifestFile.getLastUpdated().getTime() : 0;
 
   if (dbUpdated > manifestUpdated) {
     return rebuildCategoryShards();
@@ -106,12 +104,27 @@ function getOrCreateSubfolder_(parentId, name) {
   return iter.hasNext() ? iter['next']() : parent.createFolder(name);
 }
 
+function getNewestFileByName_(folder, filename) {
+  const iter = folder.getFilesByName(filename);
+  let newest = null;
+  let newestMs = -1;
+  while (iter.hasNext()) {
+    const f = iter['next']();
+    const ms = f.getLastUpdated().getTime();
+    if (ms > newestMs) {
+      newest = f;
+      newestMs = ms;
+    }
+  }
+  return newest;
+}
+
 function writeJsonToFolder_(folder, filename, obj) {
   const content = JSON.stringify(obj, null, 2);
-  const files = folder.getFilesByName(filename);
-  if (files.hasNext()) {
-    files['next']().setContent(content);
+  const existing = getNewestFileByName_(folder, filename);
+  if (existing) {
+    existing.setContent(content);
   } else {
-    folder.createFile(filename, content, MimeType.PLAIN_TEXT);
+    folder.createFile(filename, content, 'application/json');
   }
 }

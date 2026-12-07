@@ -430,7 +430,6 @@ function enrichPendingModels(appId, maxModels) {
 }
 
 function runNightlyMaintenance() {
-  try { syncCatalogShardsIfStale_(); } catch (e) { Logger.log('Shard sync error: ' + e); }
   const startMs = Date.now();
   const report = { startedAt: new Date().toISOString(), stages: {} };
 
@@ -494,6 +493,16 @@ function runNightlyMaintenance() {
 
   if (Date.now() - startMs < MAX_EXECUTION_MS) {
     try {
+      if (typeof syncCatalogShardsIfStale_ === 'function') {
+        report.stages.shardSync = syncCatalogShardsIfStale_();
+      }
+    } catch (e) {
+      report.stages.shardSync = { ok: false, error: e.message };
+    }
+  }
+
+  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+    try {
       report.stages.projectStatusReport = { ok: true, reportUrl: generateProjectStatusReport() };
     } catch (e) {
       report.stages.projectStatusReport = { ok: false, error: e.message };
@@ -549,7 +558,7 @@ function computeSimpleHash(str) {
 }
 
 function extractLinkedDriveText(url) {
-  const match = String(url || '').match(/\/d\/([a-zA-Z0-9_-]+)/);
+  const match = String(url || '').match(/(?:\/d\/|\/folders\/|[?&]id=)([a-zA-Z0-9_-]+)/);
   if (!match || !match[1]) return '';
 
   const id = match[1];
