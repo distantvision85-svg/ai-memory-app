@@ -430,6 +430,7 @@ function enrichPendingModels(appId, maxModels) {
 }
 
 function runNightlyMaintenance() {
+  try { syncCatalogShardsIfStale_(); } catch (e) { Logger.log('Shard sync error: ' + e); }
   const startMs = Date.now();
   const report = { startedAt: new Date().toISOString(), stages: {} };
 
