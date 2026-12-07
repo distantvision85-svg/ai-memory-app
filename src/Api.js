@@ -211,9 +211,12 @@ function dispatchCloudRunJobs(limit, jobType, endpointOverride, customPayload) {
   ).trim();
 
   const headers = {};
+  const apiToken = String(props.getProperty('GSS_API_TOKEN') || '').trim();
   const authUser = String(props.getProperty('GSS_AUTH_USER') || '').trim();
   const authPass = String(props.getProperty('GSS_AUTH_PASS') || '').trim();
-  if (authUser && authPass) {
+  if (apiToken) {
+    headers['Authorization'] = 'Bearer ' + apiToken;
+  } else if (authUser && authPass) {
     headers['Authorization'] = 'Basic ' + Utilities.base64Encode(authUser + ':' + authPass);
   }
 

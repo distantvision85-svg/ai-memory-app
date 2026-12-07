@@ -42,7 +42,7 @@ function doGet(e) {
     const expectedToken = cfg.apiToken || '';
     const providedToken = String(params.token || '').trim();
 
-    if (expectedToken && providedToken !== expectedToken) {
+    if (!expectedToken || providedToken !== expectedToken) {
       return jsonError_(401, 'UNAUTHORIZED', 'Unauthorized: invalid or missing ?token= parameter.', null, pretty);
     }
 
@@ -796,19 +796,19 @@ function extractPartsFromText_(text, outParts) {
 
 function readDriveJson_(filename) {
   const folder = DriveApp.getFolderById(CONFIG.APPS_FOLDER_ID);
-  const files = folder.getFilesByName(filename);
-  if (!files.hasNext()) return null;
-  return JSON.parse(files.next().getBlob().getDataAsString('UTF-8'));
+  const file = getNewestFileByName_(folder, filename);
+  if (!file) return null;
+  return JSON.parse(file.getBlob().getDataAsString('UTF-8'));
 }
 
 function writeDriveJson_(filename, dataObj) {
   const folder = DriveApp.getFolderById(CONFIG.APPS_FOLDER_ID);
-  const files = folder.getFilesByName(filename);
+  const existing = getNewestFileByName_(folder, filename);
   const content = JSON.stringify(dataObj, null, 2);
-  if (files.hasNext()) {
-    files.next().setContent(content);
+  if (existing) {
+    existing.setContent(content);
   } else {
-    folder.createFile(filename, content, MimeType.PLAIN_TEXT);
+    folder.createFile(filename, content, 'application/json');
   }
 }
 

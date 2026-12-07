@@ -72,10 +72,18 @@ function rebuildCategoryShards() {
       shards: manifestShards
     });
 
+    let githubSync = { status: 'skipped' };
+    try {
+      githubSync = syncCatalogToGitHub_();
+    } catch (ghErr) {
+      githubSync = { status: 'error', error: ghErr.message };
+    }
+
     return {
       status: 'rebuilt',
       totalModels: entries.length,
-      shardCount: manifestShards.length
+      shardCount: manifestShards.length,
+      githubSync: githubSync
     };
   } finally {
     lock.releaseLock();
@@ -127,4 +135,117 @@ function writeJsonToFolder_(folder, filename, obj) {
   } else {
     folder.createFile(filename, content, 'application/json');
   }
+}
+
+function gitBlobSha1_(utf8Text) {
+  const bytes = Utilities.newBlob(utf8Text, 'application/json').getBytes();
+  const header = Utilities.newBlob('blob ' + bytes.length + '\0').getBytes();
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_1, header.concat(bytes));
+  return digest.map(function(b) {
+    return ('0' + ((b + 256) % 256).toString(16)).slice(-2);
+  }).join('');
+}
+
+function ghRequest_(url, token, method, payloadObj) {
+  const opts = {
+    method: method || 'get',
+    muteHttpExceptions: true,
+    headers: {
+      'Authorization': 'Bearer ' + token,
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'ai-memory-app-apps-script'
+    }
+  };
+  if (payloadObj !== undefined) {
+    opts.contentType = 'application/json';
+    opts.payload = JSON.stringify(payloadObj);
+  }
+  const res = UrlFetchApp.fetch(url, opts);
+  const code = res.getResponseCode();
+  const text = res.getContentText() || '{}';
+  if (code < 200 || code >= 300) {
+    throw new Error('GitHub API ' + code + ' on ' + url + ': ' + text.slice(0, 240));
+  }
+  return JSON.parse(text);
+}
+
+function syncCatalogToGitHub_() {
+  const props = PropertiesService.getScriptProperties();
+  const token = String(props.getProperty('GITHUB_SYNC_TOKEN') || '').trim();
+  if (!token) {
+    return { status: 'skipped', reason: 'missing_GITHUB_SYNC_TOKEN' };
+  }
+
+  const repo = String(props.getProperty('GITHUB_SYNC_REPO') || 'distantvision85-svg/gun-smith-studio').trim();
+  const branch = String(props.getProperty('GITHUB_SYNC_BRANCH') || 'main').trim();
+  const apiBase = 'https://api.github.com/repos/' + repo;
+
+  const appsFolder = DriveApp.getFolderById(SHARD_CONFIG.APPS_FOLDER_ID);
+  const syncMap = [
+    { driveName: SHARD_CONFIG.DB_FILENAME, repoPath: 'data/gun_gunstock_database.json' },
+    { driveName: 'index.json', repoPath: 'data/index.json' },
+    { driveName: 'tag_index.json', repoPath: 'data/tag_index.json' }
+  ];
+
+  const refData = ghRequest_(apiBase + '/git/ref/heads/' + branch, token, 'get');
+  const headSha = refData.object.sha;
+  const commitData = ghRequest_(apiBase + '/git/commits/' + headSha, token, 'get');
+  const baseTreeSha = commitData.tree.sha;
+  const treeData = ghRequest_(apiBase + '/git/trees/' + baseTreeSha + '?recursive=1', token, 'get');
+
+  const existingShas = {};
+  (treeData.tree || []).forEach(function(item) {
+    if (item.type === 'blob') existingShas[item.path] = item.sha;
+  });
+
+  const treeUpdates = [];
+  const changedPaths = [];
+  syncMap.forEach(function(entry) {
+    const file = getNewestFileByName_(appsFolder, entry.driveName);
+    if (!file) return;
+    const content = file.getBlob().getDataAsString('UTF-8');
+    const localSha = gitBlobSha1_(content);
+    if (existingShas[entry.repoPath] === localSha) return;
+
+    const blobRes = ghRequest_(apiBase + '/git/blobs', token, 'post', {
+      content: content,
+      encoding: 'utf-8'
+    });
+    treeUpdates.push({
+      path: entry.repoPath,
+      mode: '100644',
+      type: 'blob',
+      sha: blobRes.sha
+    });
+    changedPaths.push(entry.repoPath);
+  });
+
+  if (treeUpdates.length === 0) {
+    return { status: 'up_to_date', changedFiles: 0 };
+  }
+
+  const newTree = ghRequest_(apiBase + '/git/trees', token, 'post', {
+    base_tree: baseTreeSha,
+    tree: treeUpdates
+  });
+  const newCommit = ghRequest_(apiBase + '/git/commits', token, 'post', {
+    message: 'Auto-sync catalog from Drive (' + changedPaths.length + ' files)',
+    tree: newTree.sha,
+    parents: [headSha]
+  });
+  ghRequest_(apiBase + '/git/refs/heads/' + branch, token, 'patch', {
+    sha: newCommit.sha,
+    force: false
+  });
+
+  return {
+    status: 'synced',
+    commitSha: newCommit.sha.slice(0, 7),
+    changedFiles: changedPaths
+  };
+}
+
+function syncCatalogToGitHubNow() {
+  return syncCatalogToGitHub_();
 }
