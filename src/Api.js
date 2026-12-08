@@ -144,6 +144,9 @@ function dispatchAction(body) {
     case 'rebuildCatalog':
       return runChunkedCatalogRebuild();
 
+    case 'pollNewEmails':
+      return pollNewEmails(body.maxCount);
+
     case 'dispatchCloudRunJobs':
       return dispatchCloudRunJobs(body.limit, body.jobType, body.endpointUrl, body.payload);
 

@@ -373,6 +373,7 @@
             <button class="secondary" id="btn-rebuild-catalog" onclick="runOp('runChunkedCatalogRebuild', 'btn-rebuild-catalog')">Rebuild GSS Catalog</button>
             <button class="secondary" id="btn-dispatch-jobs" onclick="runOp('dispatchCloudRunJobs', 'btn-dispatch-jobs')">Dispatch Cloud Run Jobs</button>
             <button class="secondary" id="btn-status-report" onclick="runOp('generateProjectStatusReport', 'btn-status-report')">Generate Status Report</button>
+            <button class="secondary" id="btn-poll-emails" onclick="runOp('pollNewEmails', 'btn-poll-emails')">Check Mail Now</button>
           </div>
           <div class="console" id="ops-console">Ready. Select an operation above to run against your backend.</div>
         </div>
@@ -423,6 +424,7 @@
           <button class="secondary" data-tab="Unverified &amp; Conflicts" onclick="switchTab('Unverified & Conflicts', this)">Unverified &amp; Conflicts</button>
           <button class="secondary" data-tab="Short-Term Memory" onclick="switchTab('Short-Term Memory', this)">Short-Term Memory</button>
           <button class="secondary" data-tab="Entity-Relation Graph" onclick="switchTab('Entity-Relation Graph', this)">Entity-Relation Graph</button>
+          <button class="secondary" data-tab="Email Activity" onclick="switchTab('Email Activity', this)">Email Activity</button>
         </div>
         <div class="toolbar">
           <input type="text" id="search-input" placeholder="Filter current tab (title, scope, status, date)..." oninput="filterTable()" />
@@ -596,8 +598,16 @@
       }
 
       function loadSystemStatus() {
+        let statusDone = false;
+        const statusTimeout = setTimeout(() => {
+          if (!statusDone) {
+            const b = document.getElementById('status-badges');
+            if (b) b.innerHTML = '<span class="badge err">Timed out (try Incognito or New Deploy)</span>';
+          }
+        }, 12000);
         google.script.run
           .withSuccessHandler(data => {
+            statusDone = true; clearTimeout(statusTimeout);
             const badges = document.getElementById('status-badges');
             if (!data || !data.ok) {
               badges.innerHTML = `<span class="badge err">Error: ${escapeHtml((data && data.message) || 'Unknown')}</span>`;
@@ -619,6 +629,7 @@
               : 'No fallbacks';
           })
           .withFailureHandler(err => {
+            statusDone = true; clearTimeout(statusTimeout);
             document.getElementById('status-badges').innerHTML =
               `<span class="badge err">Script Error: ${escapeHtml(err.message)}</span>`;
           })
@@ -862,6 +873,8 @@
           runner.dispatchCloudRunJobs(10, 'auto');
         } else if (fnName === 'generateProjectStatusReport') {
           runner.generateProjectStatusReport();
+        } else if (fnName === 'pollNewEmails') {
+          runner.pollNewEmails();
         }
       }
 
