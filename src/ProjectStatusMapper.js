@@ -227,11 +227,14 @@ function resolveTargetFolder_() {
     if (parents.hasNext()) return parents.next();
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (ss) {
-    const parents = DriveApp.getFileById(ss.getId()).getParents();
-    if (parents.hasNext()) return parents.next();
-  }
+  try {
+    const ssId = (typeof CONFIG !== 'undefined' && CONFIG.SPEC_SPREADSHEET_ID) ||
+      PropertiesService.getScriptProperties().getProperty('CONTROL_HUB_SHEET_ID');
+    if (ssId) {
+      const parents = DriveApp.getFileById(ssId).getParents();
+      if (parents.hasNext()) return parents.next();
+    }
+  } catch (e) {}
 
   return DriveApp.getRootFolder();
 }

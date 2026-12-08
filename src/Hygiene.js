@@ -213,7 +213,7 @@ function rebuildEmbeddings() {
     if (!vector) {
       if (Date.now() - startMs > MAX_EXECUTION_MS) {
         stoppedEarly = true;
-        break;
+        continue; // Preserve all remaining already-cached vectors in embeddings.json
       }
       vector = getTextEmbedding(sourceText).map(function(v) { return Number(v.toFixed(5)); });
       newlyEmbedded++;
