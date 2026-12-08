@@ -97,6 +97,12 @@ function saveEmailUpdateReport_(rec, info) {
 }
 
 function sendEmailUpdatePush_(rec, info) {
+  var title = '[' + info.importance.toUpperCase() + '] ' + rec.subject.slice(0, 80);
+  var body = 'From: ' + rec.from + '\n' + info.summary + ((info.actionItems && info.actionItems.length) ? '\nNext: ' + info.actionItems.join('; ') : '');
+  if (typeof sendPhonePushNotification_ === 'function') {
+    var r = sendPhonePushNotification_(title, body, info.importance === 'critical' ? 'urgent' : 'high', rec.threadUrl);
+    if (r && r.ok) return true;
+  }
   var props = PropertiesService.getScriptProperties();
   var topic = (props.getProperty('NTFY_TOPIC') || '').trim();
   var token = (props.getProperty('NTFY_TOKEN') || '').trim();

@@ -662,7 +662,56 @@ function extractTopicPackageWithGemini(meta) {
 }
 
 // === Notification Center & Phone Push (ntfy.sh) ===
-function sendPhonePushNotification_(title, message, priority) {
+
+function sendTelegramPush_(title, message, clickUrl) {
+  const props = PropertiesService.getScriptProperties();
+  const botToken = String(props.getProperty('TELEGRAM_BOT_TOKEN') || '').trim();
+  if (!botToken) return null;
+
+  let chatId = String(props.getProperty('TELEGRAM_CHAT_ID') || '').trim();
+  if (!chatId) {
+    const updRes = UrlFetchApp.fetch('https://api.telegram.org/bot' + botToken + '/getUpdates', { muteHttpExceptions: true });
+    try {
+      const upd = JSON.parse(updRes.getContentText() || '{}');
+      const list = upd.result || [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const msg = list[i].message || list[i].edited_message;
+        if (msg && msg.chat && msg.chat.id) {
+          chatId = String(msg.chat.id);
+          props.setProperty('TELEGRAM_CHAT_ID', chatId);
+          break;
+        }
+      }
+    } catch (e) {}
+  }
+  if (!chatId) {
+    return { ok: false, reason: 'missing_chat_id', body: 'Open your Telegram bot and tap Start (or send hi), then tap Test Push again.' };
+  }
+
+  const esc = function(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  };
+  let text = '<b>' + esc(title || 'AI Memory Alert') + '</b>\n' + esc(message || '');
+  if (clickUrl) text += '\n\n<a href="' + esc(clickUrl) + '">Open Link</a>';
+
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + botToken + '/sendMessage', {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      chat_id: chatId,
+      text: text.slice(0, 4000),
+      parse_mode: 'HTML',
+      disable_web_page_preview: true
+    }),
+    muteHttpExceptions: true
+  });
+  const code = res.getResponseCode();
+  return { ok: code >= 200 && code < 300, provider: 'telegram', statusCode: code, body: res.getContentText().slice(0, 140) };
+}
+
+function sendPhonePushNotification_(title, message, priority, clickUrl) {
+  const tgRes = sendTelegramPush_(title, message, clickUrl);
+  if (tgRes) return tgRes;
   const props = PropertiesService.getScriptProperties();
   const enabled = String(props.getProperty('NTFY_ENABLED') || 'false').toLowerCase() === 'true';
   const topic = String(props.getProperty('NTFY_TOPIC') || '').trim();
