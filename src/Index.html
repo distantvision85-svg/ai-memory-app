@@ -947,7 +947,7 @@
             st.textContent = res && res.ok ? 'Test push sent! Check your phone.' : ('Skipped: ' + (res && res.reason ? res.reason : 'check toggle & topic'));
           })
           .withFailureHandler(function(err) { st.textContent = 'Test failed: ' + err.message; })
-          .sendTestPhonePush(document.getElementById('ntfy-enabled')?.checked !== false, document.getElementById('ntfy-topic')?.value || '');
+          .sendTestPhonePush(!!document.getElementById('push-toggle').checked, document.getElementById('ntfy-topic').value.trim());
       }
 
       function dismissNotifications() {
