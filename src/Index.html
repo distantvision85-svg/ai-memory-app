@@ -292,8 +292,6 @@
               <input type="checkbox" id="push-toggle" onchange="savePushSettings()" />
               <span>Phone Push (Telegram)</span>
             </label>
-            <input id="ntfy-topic" type="text" placeholder="optional ntfy fallback topic" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.8);color:inherit;font-size:12px;width:155px;" />
-            <button type="button" onclick="savePushSettings()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Save</button>
             <button type="button" onclick="sendTestPush()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Test Push</button>
             <button type="button" onclick="dismissNotifications()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Dismiss Alerts</button>
             <button type="button" onclick="loadNotificationCenter()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Refresh</button>
@@ -894,7 +892,7 @@
           .withSuccessHandler(function(res) {
             if (!res || !res.ok) return;
             document.getElementById('push-toggle').checked = !!res.pushEnabled;
-            document.getElementById('ntfy-topic').value = res.ntfyTopic || '';
+            (document.getElementById('ntfy-topic') || {}).value = res.ntfyTopic || '';
             if (res.unreadCount > 0) {
               badge.textContent = res.unreadCount + ' Alert' + (res.unreadCount > 1 ? 's' : '');
               badge.style.background = '#7f1d1d';
@@ -926,13 +924,13 @@
 
       function savePushSettings() {
         const enabled = !!document.getElementById('push-toggle').checked;
-        const topic = document.getElementById('ntfy-topic').value.trim();
+        const topic = (document.getElementById('ntfy-topic') || {}).value.trim();
         const st = document.getElementById('push-status');
         st.textContent = 'Saving push settings...';
         google.script.run
           .withSuccessHandler(function(res) {
             st.textContent = res.pushEnabled
-              ? (res.ntfyTopic ? 'Phone push ON (ntfy.sh/' + res.ntfyTopic + ').' : 'Phone push ON — enter a private ntfy topic name and tap Save.')
+              ? (res.ntfyTopic ? 'Phone push ON (ntfy.sh/' + res.ntfyTopic + ').' : 'Telegram push active (AI_Memory_Bot).')
               : 'Phone push OFF.';
           })
           .withFailureHandler(function(err) { st.textContent = 'Save failed: ' + err.message; })
@@ -947,7 +945,7 @@
             st.textContent = res && res.ok ? 'Test push sent! Check your phone.' : ('Failed (' + (res && (res.reason || res.statusCode || 'unknown')) + '): ' + (res && res.body ? res.body : JSON.stringify(res)));
           })
           .withFailureHandler(function(err) { st.textContent = 'Test failed: ' + err.message; })
-          .sendTestPhonePush(!!document.getElementById('push-toggle').checked, document.getElementById('ntfy-topic').value.trim());
+          .sendTestPhonePush(!!document.getElementById('push-toggle').checked, (document.getElementById('ntfy-topic') || {}).value.trim());
       }
 
       function dismissNotifications() {
