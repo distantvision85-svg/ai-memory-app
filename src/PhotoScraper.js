@@ -17,7 +17,7 @@ function runBatchPhotoScrape() {
 }
 
 function getPhotoDatabaseFile(createIfMissing) {
-  const refsFolder = resolveTargetFolder('processing', 'gun-smith-studio-refs', true);
+  const refsFolder = resolveTargetFolder('database', 'gun-smith-studio-refs', true);
   const files = refsFolder.getFilesByName('photo_database.json');
   if (files.hasNext()) return files.next();
   if (!createIfMissing) return null;
@@ -104,7 +104,7 @@ function scrapeModelPhotos(params) {
     }
   } catch (e) {}
 
-  const refsRoot = resolveTargetFolder('processing', 'gun-smith-studio-refs', true);
+  const refsRoot = resolveTargetFolder('database', 'gun-smith-studio-refs', true);
   const subIt = refsRoot.getFoldersByName(modelKey);
   const modelDir = subIt.hasNext() ? subIt.next() : refsRoot.createFolder(modelKey);
 
