@@ -668,14 +668,17 @@ function sendPhonePushNotification_(title, message, priority) {
   const topic = String(props.getProperty('NTFY_TOPIC') || '').trim();
   if (!enabled || !topic) return { ok: false, skipped: true, reason: !enabled ? 'disabled' : 'missing_topic' };
   const url = 'https://ntfy.sh/' + encodeURIComponent(topic);
+  const token = String(props.getProperty('NTFY_TOKEN') || '').trim();
+  const headers = {
+    'Title': String(title || 'AI Memory Alert').slice(0, 120),
+    'Priority': String(priority || 'high'),
+    'Tags': 'bell,robot'
+  };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
   const res = UrlFetchApp.fetch(url, {
     method: 'post',
     contentType: 'text/plain; charset=utf-8',
-    headers: {
-      'Title': String(title || 'AI Memory Alert').slice(0, 120),
-      'Priority': String(priority || 'default'),
-      'Tags': 'bell,robot'
-    },
+    headers: headers,
     payload: String(message || ''),
     muteHttpExceptions: true
   });
@@ -734,6 +737,6 @@ function sendTestPhonePush(enabled, topic) {
   return sendPhonePushNotification_(
     'AI Memory Push Test',
     'Phone push notifications are active for your AI Memory nightly maintenance.',
-    'default'
+    'high'
   );
 }

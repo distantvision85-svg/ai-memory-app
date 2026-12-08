@@ -99,6 +99,7 @@ function saveEmailUpdateReport_(rec, info) {
 function sendEmailUpdatePush_(rec, info) {
   var props = PropertiesService.getScriptProperties();
   var topic = (props.getProperty('NTFY_TOPIC') || '').trim();
+  var token = (props.getProperty('NTFY_TOKEN') || '').trim();
   if (props.getProperty('NTFY_ENABLED') === 'false' || !topic) return false;
   var body = 'From: ' + rec.from + '\n' + info.summary + ((info.actionItems && info.actionItems.length) ? '\nNext: ' + info.actionItems.join('; ') : '');
   try {
@@ -109,7 +110,8 @@ function sendEmailUpdatePush_(rec, info) {
         'Title': '[' + info.importance.toUpperCase() + '] ' + rec.subject.slice(0, 80),
         'Priority': info.importance === 'critical' ? 'urgent' : 'high',
         'Tags': info.category === 'finance' ? 'bank' : (info.category === 'dev' ? 'warning' : 'envelope'),
-        'Click': rec.threadUrl
+        'Click': rec.threadUrl,
+        ...(token ? { 'Authorization': 'Bearer ' + token } : {})
       },
       muteHttpExceptions: true
     });
