@@ -281,6 +281,28 @@
         </div>
       </div>
 
+      <div id="notif-panel" style="margin:14px 0 18px;padding:14px 16px;border-radius:12px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.55);">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <strong style="font-size:15px;">Notifications &amp; Phone Push</strong>
+            <span id="notif-badge" style="font-size:12px;padding:2px 8px;border-radius:999px;background:#1e293b;color:#94a3b8;">Loading...</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+              <input type="checkbox" id="push-toggle" onchange="savePushSettings()" />
+              <span>Phone Push (ntfy)</span>
+            </label>
+            <input id="ntfy-topic" type="text" placeholder="secret-ntfy-topic" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.8);color:inherit;font-size:12px;width:155px;" />
+            <button type="button" onclick="savePushSettings()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Save</button>
+            <button type="button" onclick="sendTestPush()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Test Push</button>
+            <button type="button" onclick="dismissNotifications()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Dismiss Alerts</button>
+            <button type="button" onclick="loadNotificationCenter()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Refresh</button>
+          </div>
+        </div>
+        <div id="push-status" style="font-size:12px;color:#94a3b8;margin-bottom:8px;"></div>
+        <div id="notif-list" style="max-height:175px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:12.5px;"></div>
+      </div>
+
       <div class="kpi-strip">
         <div class="kpi">
           <div class="kpi-label">Control Hub</div>
@@ -850,6 +872,78 @@
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;');
       }
+
+      function loadNotificationCenter() {
+        const badge = document.getElementById('notif-badge');
+        const list = document.getElementById('notif-list');
+        if (!badge || !list) return;
+        google.script.run
+          .withSuccessHandler(function(res) {
+            if (!res || !res.ok) return;
+            document.getElementById('push-toggle').checked = !!res.pushEnabled;
+            document.getElementById('ntfy-topic').value = res.ntfyTopic || '';
+            if (res.unreadCount > 0) {
+              badge.textContent = res.unreadCount + ' Alert' + (res.unreadCount > 1 ? 's' : '');
+              badge.style.background = '#7f1d1d';
+              badge.style.color = '#fecaca';
+            } else {
+              badge.textContent = 'All Clear';
+              badge.style.background = '#064e3b';
+              badge.style.color = '#a7f3d0';
+            }
+            const rows = (res.items || []).slice(0, 8);
+            if (!rows.length) {
+              list.innerHTML = '<div style="opacity:0.7;">No recent maintenance logs.</div>';
+              return;
+            }
+            list.innerHTML = rows.map(function(it) {
+              const border = it.unread ? '#ef4444' : (it.isAlert ? '#f59e0b' : 'rgba(148,163,184,0.25)');
+              return '<div style="padding:6px 9px;border-left:3px solid ' + border + ';background:rgba(30,41,59,0.55);border-radius:6px;">'
+                + '<div><strong>' + escapeHtml(it.action || 'Log') + '</strong> <span style="opacity:0.7;">(' + escapeHtml(it.status || '') + ' · ' + escapeHtml((it.ts || '').slice(0, 16)) + ')</span></div>'
+                + '<div style="opacity:0.88;margin-top:2px;">' + escapeHtml((it.detail || '').slice(0, 220)) + '</div>'
+                + '</div>';
+            }).join('');
+          })
+          .withFailureHandler(function(err) {
+            badge.textContent = 'Error';
+            list.innerHTML = '<div style="color:#fca5a5;">' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
+          })
+          .getNotificationCenterData();
+      }
+
+      function savePushSettings() {
+        const enabled = !!document.getElementById('push-toggle').checked;
+        const topic = document.getElementById('ntfy-topic').value.trim();
+        const st = document.getElementById('push-status');
+        st.textContent = 'Saving push settings...';
+        google.script.run
+          .withSuccessHandler(function(res) {
+            st.textContent = res.pushEnabled
+              ? (res.ntfyTopic ? 'Phone push ON (ntfy.sh/' + res.ntfyTopic + ').' : 'Phone push ON — enter a private ntfy topic name and tap Save.')
+              : 'Phone push OFF.';
+          })
+          .withFailureHandler(function(err) { st.textContent = 'Save failed: ' + err.message; })
+          .savePushNotificationSettings(enabled, topic);
+      }
+
+      function sendTestPush() {
+        const st = document.getElementById('push-status');
+        st.textContent = 'Sending test push...';
+        google.script.run
+          .withSuccessHandler(function(res) {
+            st.textContent = res && res.ok ? 'Test push sent! Check your phone.' : ('Skipped: ' + (res && res.reason ? res.reason : 'check toggle & topic'));
+          })
+          .withFailureHandler(function(err) { st.textContent = 'Test failed: ' + err.message; })
+          .sendTestPhonePush();
+      }
+
+      function dismissNotifications() {
+        google.script.run
+          .withSuccessHandler(function() { loadNotificationCenter(); })
+          .dismissNotificationsNow();
+      }
+
+      window.addEventListener('load', loadNotificationCenter);
     </script>
   </body>
 </html>

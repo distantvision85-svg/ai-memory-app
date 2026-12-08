@@ -660,3 +660,77 @@ function extractTopicPackageWithGemini(meta) {
     };
   }
 }
+
+// === Notification Center & Phone Push (ntfy.sh) ===
+function sendPhonePushNotification_(title, message, priority) {
+  const props = PropertiesService.getScriptProperties();
+  const enabled = String(props.getProperty('NTFY_ENABLED') || 'false').toLowerCase() === 'true';
+  const topic = String(props.getProperty('NTFY_TOPIC') || '').trim();
+  if (!enabled || !topic) return { ok: false, skipped: true, reason: !enabled ? 'disabled' : 'missing_topic' };
+  const url = 'https://ntfy.sh/' + encodeURIComponent(topic);
+  const res = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'text/plain; charset=utf-8',
+    headers: {
+      'Title': String(title || 'AI Memory Alert').slice(0, 120),
+      'Priority': String(priority || 'default'),
+      'Tags': 'bell,robot'
+    },
+    payload: String(message || ''),
+    muteHttpExceptions: true
+  });
+  const code = res.getResponseCode();
+  return { ok: code >= 200 && code < 300, statusCode: code };
+}
+
+function getNotificationCenterData() {
+  const props = PropertiesService.getScriptProperties();
+  const cfg = getConfig();
+  const pushEnabled = String(props.getProperty('NTFY_ENABLED') || 'false').toLowerCase() === 'true';
+  const ntfyTopic = String(props.getProperty('NTFY_TOPIC') || '').trim();
+  const dismissedAt = String(props.getProperty('NOTIF_DISMISSED_AT') || '');
+  const dismissedMs = dismissedAt ? new Date(dismissedAt).getTime() : 0;
+
+  let items = [];
+  if (cfg.sheetId) {
+    const ss = SpreadsheetApp.openById(cfg.sheetId);
+    const sh = ss.getSheetByName('System Change-Log');
+    if (sh) {
+      const vals = sh.getDataRange().getDisplayValues();
+      const tail = vals.slice(Math.max(1, vals.length - 12)).reverse();
+      items = tail.map(function(r) {
+        const ts = String(r[0] || '');
+        const action = String(r[1] || '');
+        const status = String(r[2] || '');
+        const detail = String(r[4] || r[3] || '');
+        const isAlert = /alert|fail|needs review|error|broken/i.test(action + ' ' + status + ' ' + detail);
+        const tsMs = ts ? new Date(ts).getTime() : 0;
+        const unread = isAlert && (!dismissedMs || (tsMs && tsMs > dismissedMs));
+        return { ts: ts, action: action, status: status, detail: detail, isAlert: isAlert, unread: unread };
+      });
+    }
+  }
+  const unreadCount = items.filter(function(x) { return x.unread; }).length;
+  return { ok: true, pushEnabled: pushEnabled, ntfyTopic: ntfyTopic, unreadCount: unreadCount, items: items };
+}
+
+function savePushNotificationSettings(enabled, topic) {
+  const props = PropertiesService.getScriptProperties();
+  const cleanTopic = String(topic || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  props.setProperty('NTFY_ENABLED', enabled ? 'true' : 'false');
+  props.setProperty('NTFY_TOPIC', cleanTopic);
+  return { ok: true, pushEnabled: !!enabled, ntfyTopic: cleanTopic };
+}
+
+function dismissNotificationsNow() {
+  PropertiesService.getScriptProperties().setProperty('NOTIF_DISMISSED_AT', new Date().toISOString());
+  return { ok: true };
+}
+
+function sendTestPhonePush() {
+  return sendPhonePushNotification_(
+    'AI Memory Push Test',
+    'Phone push notifications are active for your AI Memory nightly maintenance.',
+    'default'
+  );
+}
