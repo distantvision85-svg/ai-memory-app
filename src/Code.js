@@ -871,3 +871,40 @@ function jsonOut(obj, pretty) {
   const text = pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj);
   return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);
 }
+
+function getSystemStatus() {
+  try {
+    var cfg = getConfig();
+    var spreadsheetName = '—';
+    var tabs = [];
+    if (cfg.sheetId) {
+      try {
+        var ss = SpreadsheetApp.openById(cfg.sheetId);
+        spreadsheetName = ss.getName();
+        tabs = ss.getSheets().map(function(s) { return s.getName(); });
+      } catch (e) {
+        spreadsheetName = 'Error: ' + e.message;
+      }
+    }
+    var processingFolder = '—';
+    if (cfg.processingFolderId) {
+      try { processingFolder = DriveApp.getFolderById(cfg.processingFolderId).getName(); } catch (e) {}
+    }
+    var databaseFolder = '—';
+    if (cfg.databaseFolderId) {
+      try { databaseFolder = DriveApp.getFolderById(cfg.databaseFolderId).getName(); } catch (e) {}
+    }
+    return {
+      ok: true,
+      hasApiKey: Boolean(cfg.geminiApiKey),
+      hasApiToken: Boolean(cfg.apiToken),
+      spreadsheetName: spreadsheetName,
+      tabs: tabs,
+      processingFolder: processingFolder,
+      databaseFolder: databaseFolder,
+      models: cfg.geminiModels || []
+    };
+  } catch (err) {
+    return { ok: false, message: err.message };
+  }
+}
