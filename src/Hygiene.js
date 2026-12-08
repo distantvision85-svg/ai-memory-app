@@ -429,87 +429,103 @@ function enrichPendingModels(appId, maxModels) {
   };
 }
 
+function auditMemoryIndexLinks_() {
+  const cfg = getConfig();
+  if (!cfg.sheetId) return { ok: false, error: 'Missing CONTROL_HUB_SHEET_ID' };
+  const ss = SpreadsheetApp.openById(cfg.sheetId);
+  const sheet = ss.getSheetByName('Memory Index');
+  if (!sheet) return { ok: true, brokenLinks: [], duplicateVersions: [] };
+
+  const rows = sheet.getDataRange().getDisplayValues();
+  const brokenLinks = [];
+  const seenIds = {};
+  for (let i = 1; i < rows.length; i++) {
+    const rowText = rows[i].join(' ');
+    const match = rowText.match(/(?:\/d\/|\/folders\/|[?&]id=)([a-zA-Z0-9_-]{20,})/);
+    if (!match) continue;
+    const id = match[1];
+    if (seenIds[id]) continue;
+    seenIds[id] = true;
+    try {
+      const f = DriveApp.getFileById(id);
+      if (f.isTrashed()) brokenLinks.push((rows[i][0] || id) + ' (trashed)');
+    } catch (e) {
+      try {
+        const fld = DriveApp.getFolderById(id);
+        if (fld.isTrashed()) brokenLinks.push((rows[i][0] || id) + ' (trashed folder)');
+      } catch (e2) {
+        brokenLinks.push((rows[i][0] || id) + ' (missing)');
+      }
+    }
+  }
+
+  const dupVersions = [];
+  if (cfg.processingFolderId) {
+    const baseMap = {};
+    const it = DriveApp.getFolderById(cfg.processingFolderId).getFiles();
+    while (it.hasNext()) {
+      const name = it.next().getName();
+      const m = name.match(/^(.+?)\s+V\d+(?:\.\d+)?$/i);
+      if (m) {
+        const key = m[1].trim().toLowerCase();
+        baseMap[key] = (baseMap[key] || []).concat(name);
+      }
+    }
+    Object.keys(baseMap).forEach(function(k) {
+      if (baseMap[k].length > 1) dupVersions.push(baseMap[k].join(' vs '));
+    });
+  }
+
+  return { ok: true, brokenLinks: brokenLinks, duplicateVersions: dupVersions };
+}
+
 function runNightlyMaintenance() {
   const startMs = Date.now();
-  const report = { startedAt: new Date().toISOString(), stages: {} };
+  const report = { startedAt: new Date().toISOString(), stages: {}, skipped: [], failures: [] };
 
-  try {
-    report.stages.topicPackages = buildTopicPackages(15);
-  } catch (e) {
-    report.stages.topicPackages = { ok: false, error: e.message };
-  }
-
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
+  function runStage_(name, fn) {
+    if (Date.now() - startMs >= MAX_EXECUTION_MS) {
+      report.skipped.push(name);
+      return;
+    }
     try {
-      report.stages.embeddings = rebuildEmbeddings();
+      const res = fn();
+      report.stages[name] = res;
+      if (res && res.ok === false) report.failures.push(name + ': ' + (res.error || 'failed'));
     } catch (e) {
-      report.stages.embeddings = { ok: false, error: e.message };
+      report.stages[name] = { ok: false, error: e.message };
+      report.failures.push(name + ': ' + e.message);
     }
   }
 
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
-    try {
-      report.stages.hygieneSweep = runHygieneSweep();
-    } catch (e) {
-      report.stages.hygieneSweep = { ok: false, error: e.message };
-    }
-  }
-
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
-    try {
-      report.stages.modelEnrichment = enrichPendingModels('gun-smith-studio', 3);
-    } catch (e) {
-      report.stages.modelEnrichment = { ok: false, error: e.message };
-    }
-  }
-
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
-    try {
-      report.stages.photoScrape = scrapePendingModelPhotos('gun-smith-studio', 2);
-    } catch (e) {
-      report.stages.photoScrape = { ok: false, error: e.message };
-    }
-  }
-
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
-    try {
-      if (typeof syncProcessingModelsToCatalog === 'function') {
-        report.stages.catalogSync = syncProcessingModelsToCatalog('gun-smith-studio');
-      }
-    } catch (e) {
-      report.stages.catalogSync = { ok: false, error: e.message };
-    }
-  }
-
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
-    try {
-      if (typeof runChunkedCatalogRebuild === 'function') {
-        report.stages.catalogRebuild = runChunkedCatalogRebuild();
-      }
-    } catch (e) {
-      report.stages.catalogRebuild = { ok: false, error: e.message };
-    }
-  }
-
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
-    try {
-      if (typeof syncCatalogShardsIfStale_ === 'function') {
-        report.stages.shardSync = syncCatalogShardsIfStale_();
-      }
-    } catch (e) {
-      report.stages.shardSync = { ok: false, error: e.message };
-    }
-  }
-
-  if (Date.now() - startMs < MAX_EXECUTION_MS) {
-    try {
-      report.stages.projectStatusReport = { ok: true, reportUrl: generateProjectStatusReport() };
-    } catch (e) {
-      report.stages.projectStatusReport = { ok: false, error: e.message };
-    }
+  runStage_('hygieneSweep', function() { return runHygieneSweep(); });
+  runStage_('linkAudit', function() { return auditMemoryIndexLinks_(); });
+  runStage_('projectStatusReport', function() { return { ok: true, reportUrl: generateProjectStatusReport() }; });
+  runStage_('photoScrape', function() { return scrapePendingModelPhotos('gun-smith-studio', 2); });
+  runStage_('topicPackages', function() { return buildTopicPackages(10); });
+  if (new Date().getDay() === 0) {
+    runStage_('embeddings', function() { return rebuildEmbeddings(); });
+  } else {
+    report.stages.embeddings = { ok: true, skipped: 'weekly_sunday_only' };
   }
 
   report.finishedAt = new Date().toISOString();
+  const audit = report.stages.linkAudit || {};
+  const brokenCount = (audit.brokenLinks || []).length;
+  const dupCount = (audit.duplicateVersions || []).length;
+
+  if (report.failures.length || report.skipped.length || brokenCount || dupCount) {
+    const summary = [
+      report.failures.length ? 'Failures: ' + report.failures.join('; ') : '',
+      report.skipped.length ? 'Skipped(timeout): ' + report.skipped.join(', ') : '',
+      brokenCount ? 'Broken links(' + brokenCount + '): ' + audit.brokenLinks.slice(0, 5).join(', ') : '',
+      dupCount ? 'Duplicate versions: ' + audit.duplicateVersions.join('; ') : ''
+    ].filter(Boolean).join(' | ');
+    try {
+      logToChangeLog('Nightly Maintenance Alert', report.failures.length ? 'Needs Review' : 'Info', summary);
+    } catch (e) {}
+  }
+
   Logger.log(JSON.stringify(report, null, 2));
   return report;
 }
