@@ -290,9 +290,9 @@
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
               <input type="checkbox" id="push-toggle" onchange="savePushSettings()" />
-              <span>Phone Push (ntfy)</span>
+              <span>Phone Push (Telegram)</span>
             </label>
-            <input id="ntfy-topic" type="text" placeholder="secret-ntfy-topic" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.8);color:inherit;font-size:12px;width:155px;" />
+            <input id="ntfy-topic" type="text" placeholder="optional ntfy fallback topic" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.8);color:inherit;font-size:12px;width:155px;" />
             <button type="button" onclick="savePushSettings()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Save</button>
             <button type="button" onclick="sendTestPush()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Test Push</button>
             <button type="button" onclick="dismissNotifications()" style="padding:4px 10px;border-radius:6px;font-size:12px;cursor:pointer;">Dismiss Alerts</button>
