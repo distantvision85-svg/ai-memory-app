@@ -944,7 +944,7 @@
         st.textContent = 'Sending test push...';
         google.script.run
           .withSuccessHandler(function(res) {
-            st.textContent = res && res.ok ? 'Test push sent! Check your phone.' : ('Skipped: ' + (res && res.reason ? res.reason : 'check toggle & topic'));
+            st.textContent = res && res.ok ? 'Test push sent! Check your phone.' : ('Failed (' + (res && (res.reason || res.statusCode || 'unknown')) + '): ' + (res && res.body ? res.body : JSON.stringify(res)));
           })
           .withFailureHandler(function(err) { st.textContent = 'Test failed: ' + err.message; })
           .sendTestPhonePush(!!document.getElementById('push-toggle').checked, document.getElementById('ntfy-topic').value.trim());
