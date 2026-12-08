@@ -680,7 +680,7 @@ function sendPhonePushNotification_(title, message, priority) {
     muteHttpExceptions: true
   });
   const code = res.getResponseCode();
-  return { ok: code >= 200 && code < 300, statusCode: code };
+  return { ok: code >= 200 && code < 300, statusCode: code, body: res.getContentText().slice(0, 120), topic: topic };
 }
 
 function getNotificationCenterData() {
