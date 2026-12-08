@@ -727,7 +727,10 @@ function dismissNotificationsNow() {
   return { ok: true };
 }
 
-function sendTestPhonePush() {
+function sendTestPhonePush(enabled, topic) {
+  if (typeof topic === 'string' && topic.trim()) {
+    savePushNotificationSettings(enabled !== false, topic);
+  }
   return sendPhonePushNotification_(
     'AI Memory Push Test',
     'Phone push notifications are active for your AI Memory nightly maintenance.',
