@@ -17,7 +17,7 @@ function getConfig() {
   const rawModels = props.getProperty('GEMINI_MODELS');
   const models = rawModels
     ? rawModels.split(',').map(function(m) { return m.trim(); }).filter(Boolean)
-    : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+    : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'];
 
   const controlHubId = props.getProperty('CONTROL_HUB_SHEET_ID');
   const rawExtraSheets = props.getProperty('ALLOWED_SHEET_IDS') || '';

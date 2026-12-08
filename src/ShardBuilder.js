@@ -170,7 +170,8 @@ function ghRequest_(url, token, method, payloadObj) {
   return JSON.parse(text);
 }
 
-function syncCatalogToGitHub_() {
+function syncCatalogToGitHub_(forceLegacy) {
+  if (!forceLegacy) return { status: "delegated_to_github_actions", workflow: "build-catalog.yml" };
   const props = PropertiesService.getScriptProperties();
   const token = String(props.getProperty('GITHUB_SYNC_TOKEN') || '').trim();
   if (!token) {
