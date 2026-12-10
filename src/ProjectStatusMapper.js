@@ -4,7 +4,7 @@
  */
 const STATUS_CONFIG = {
   OUTPUT_FILENAME: 'GSS_File_Structure_and_Status.md',
-  CLOUD_RUN_HEALTH_URL: 'https://gun-smith-studio-659234514529.us-west1.run.app/api/health',
+  CLOUD_RUN_HEALTH_URL: 'https://apps-backend-659234514529.us-west1.run.app/api/health',
   MAX_DEPTH: 3,
   TARGET_FOLDER_ID: '' // Optional override; leave blank to use CONFIG.APPS_FOLDER_ID or auto-detect
 };
