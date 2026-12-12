@@ -1130,3 +1130,19 @@ function apiDeleteFile(fileName, folderKey, appId) {
     lock.releaseLock();
   }
 }
+
+
+function loadCachedProcessingJson(fileName, cachePrefix) {
+  if (cachePrefix && typeof getChunkedCache === 'function') {
+    try {
+      const cached = getChunkedCache(cachePrefix);
+      if (cached) return cached;
+    } catch (e) {}
+  }
+  const res = apiLoadFile(fileName, 'processing');
+  if (!res || !res.ok || !res.content) return null;
+  if (cachePrefix && typeof putChunkedCache === 'function') {
+    try { putChunkedCache(cachePrefix, res.content); } catch (e) {}
+  }
+  return res.content;
+}
