@@ -1146,3 +1146,55 @@ function loadCachedProcessingJson(fileName, cachePrefix) {
   }
   return res.content;
 }
+
+
+function getTextEmbedding(text) {
+  const cfg = getConfig();
+  if (!cfg.geminiApiKey) {
+    throw new Error('GEMINI_API_KEY is missing in Script Properties.');
+  }
+  const models = ['gemini-embedding-001', 'text-embedding-004'];
+  let lastErr = 'Embedding request failed.';
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+      encodeURIComponent(model) + ':embedContent?key=' + encodeURIComponent(cfg.geminiApiKey);
+    const resp = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      muteHttpExceptions: true,
+      payload: JSON.stringify({
+        model: 'models/' + model,
+        content: { parts: [{ text: String(text || '').slice(0, 8000) }] }
+      })
+    });
+    const code = resp.getResponseCode();
+    const raw = resp.getContentText();
+    if (code >= 200 && code < 300) {
+      const data = JSON.parse(raw);
+      const values = data && data.embedding && data.embedding.values;
+      if (Array.isArray(values) && values.length > 0) {
+        return values;
+      }
+    }
+    lastErr = model + ' HTTP ' + code + ': ' + raw.slice(0, 200);
+  }
+  throw new Error(lastErr);
+}
+
+
+function cosineSimilarity(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) {
+    return 0;
+  }
+  let dot = 0, normA = 0, normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = Number(a[i]) || 0;
+    const y = Number(b[i]) || 0;
+    dot += x * y;
+    normA += x * x;
+    normB += y * y;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
