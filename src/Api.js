@@ -519,17 +519,33 @@ function apiSemanticSearch(query, topK, minScore, options) {
     return { ok: false, error: 'query is required.' };
   }
 
+  const cleanQuery = String(query).trim();
   const opts = options || {};
   const loadedContent = loadCachedProcessingJson('embeddings.json', 'emb_cache');
   if (!loadedContent || !Array.isArray(loadedContent.items)) {
     return { ok: false, error: 'embeddings.json not found. Run rebuildEmbeddings first.' };
   }
 
-  const queryVec = getTextEmbedding(String(query).trim());
+  let queryVec = null;
+  let searchMode = 'vector';
+  let fallbackReason = null;
+  try {
+    queryVec = getTextEmbedding(cleanQuery);
+  } catch (err) {
+    searchMode = 'keyword_fallback';
+    fallbackReason = String(err && err.message ? err.message : err).slice(0, 180);
+  }
+
   const limit = Math.min(Math.max(Number(topK) || 5, 1), 25);
   const threshold = typeof minScore === 'number' ? minScore : 0;
   const includeArchived = Boolean(opts.includeArchived);
   const statusFilter = opts.statusFilter ? String(opts.statusFilter).trim().toLowerCase() : '';
+
+  const stopWords = { the:1, and:1, for:1, with:1, from:1, into:1, that:1, this:1, of:1, to:1, in:1, on:1, at:1, by:1, an:1, is:1, it:1, or:1, be:1, as:1 };
+  const qLower = cleanQuery.toLowerCase();
+  const qTokens = Array.from(new Set(
+    qLower.split(/[^a-z0-9]+/).filter(function(t) { return t.length >= 2 && !stopWords[t]; })
+  ));
 
   const scored = loadedContent.items
     .filter(function(item) {
@@ -544,22 +560,49 @@ function apiSemanticSearch(query, topK, minScore, options) {
       return true;
     })
     .map(function(item) {
+      const rec = item.record || {};
+      const title = String(rec['Topic Title'] || rec['Title'] || '').trim();
+      const sourceText = String(item.sourceText || '');
+      let score = 0;
+
+      if (queryVec) {
+        score = cosineSimilarity(queryVec, item.embedding);
+      } else if (qTokens.length > 0) {
+        const hay = sourceText.toLowerCase();
+        const titleLow = title.toLowerCase();
+        let hits = 0;
+        let titleHits = 0;
+        qTokens.forEach(function(tok) {
+          if (hay.indexOf(tok) !== -1) hits++;
+          if (titleLow.indexOf(tok) !== -1) titleHits++;
+        });
+        if (hits > 0) {
+          const phraseHit = qLower.length >= 4 && hay.indexOf(qLower) !== -1;
+          score = Math.min(0.99, (hits / qTokens.length) * 0.8 + (titleHits / qTokens.length) * 0.15 + (phraseHit ? 0.15 : 0));
+        }
+      }
+
       return {
-        score: Number(cosineSimilarity(queryVec, item.embedding).toFixed(4)),
+        score: Number(score.toFixed(4)),
         rowIndex: item.rowIndex,
-        record: item.record
+        title: title,
+        summary: sourceText.slice(0, 400),
+        record: rec
       };
     })
     .filter(function(entry) { return entry.score >= threshold; })
     .sort(function(a, b) { return b.score - a.score; })
     .slice(0, limit);
 
-  return {
+  const out = {
     ok: true,
-    query: String(query).trim(),
+    mode: searchMode,
+    query: cleanQuery,
     count: scored.length,
     matches: scored
   };
+  if (fallbackReason) out.fallbackReason = fallbackReason;
+  return out;
 }
 
 function apiBatch(requests) {
