@@ -1153,18 +1153,37 @@ function getTextEmbedding(text) {
   if (!cfg.geminiApiKey) {
     throw new Error('GEMINI_API_KEY is missing in Script Properties.');
   }
-  const models = ['gemini-embedding-001', 'text-embedding-004'];
-  let lastErr = 'Embedding request failed.';
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
-      encodeURIComponent(model) + ':embedContent?key=' + encodeURIComponent(cfg.geminiApiKey);
+  const keyParam = encodeURIComponent(cfg.geminiApiKey);
+  const candidates = ['models/gemini-embedding-001'];
+
+  // Auto-discover any active embedContent models via ListModels
+  try {
+    const listResp = UrlFetchApp.fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models?key=' + keyParam,
+      { method: 'get', muteHttpExceptions: true }
+    );
+    if (listResp.getResponseCode() === 200) {
+      const listData = JSON.parse(listResp.getContentText());
+      (listData.models || []).forEach(function(m) {
+        const methods = m.supportedGenerationMethods || [];
+        if (methods.indexOf('embedContent') !== -1 && m.name && candidates.indexOf(m.name) === -1) {
+          candidates.push(m.name);
+        }
+      });
+    }
+  } catch (e) {}
+
+  const errs = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const fullModel = candidates[i];
+    const url = 'https://generativelanguage.googleapis.com/v1beta/' +
+      fullModel + ':embedContent?key=' + keyParam;
     const resp = UrlFetchApp.fetch(url, {
       method: 'post',
       contentType: 'application/json',
       muteHttpExceptions: true,
       payload: JSON.stringify({
-        model: 'models/' + model,
+        model: fullModel,
         content: { parts: [{ text: String(text || '').slice(0, 8000) }] }
       })
     });
@@ -1177,9 +1196,9 @@ function getTextEmbedding(text) {
         return values;
       }
     }
-    lastErr = model + ' HTTP ' + code + ': ' + raw.slice(0, 200);
+    errs.push(fullModel + ' HTTP ' + code + ': ' + raw.slice(0, 140));
   }
-  throw new Error(lastErr);
+  throw new Error(errs.join(' | '));
 }
 
 
