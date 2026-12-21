@@ -1,7 +1,8 @@
 var EMAIL_MONITOR_PROP_SEEN = 'EMAIL_MONITOR_SEEN_IDS';
 var EMAIL_MONITOR_TAB = 'Email Activity';
 var EMAIL_MONITOR_MAX_PER_RUN = 6;
-var EMAIL_MONITOR_SEEN_LIMIT = 250;
+var EMAIL_MONITOR_SEEN_LIMIT = 150;
+var EMAIL_MONITOR_SEEN_MAX_BYTES = 7500; // Safety margin under Apps Script's 9 KB per-property limit
 
 function setupEmailMonitorTrigger() {
   var removed = 0;
@@ -11,6 +12,28 @@ function setupEmailMonitorTrigger() {
   ScriptApp.newTrigger('pollNewEmails').timeBased().everyMinutes(5).create();
   if (typeof logToChangeLog === 'function') logToChangeLog('Email Monitor', 'Active', '5-min pollNewEmails trigger installed (replaced ' + removed + ').');
   return { ok: true, intervalMinutes: 5, replaced: removed };
+}
+
+function saveSeenEmailIds_(props, seenList) {
+  var deduped = [];
+  var seen = {};
+  for (var i = 0; i < seenList.length; i++) {
+    var id = String(seenList[i] || '').trim();
+    if (!id || seen[id]) continue;
+    seen[id] = true;
+    deduped.push(id);
+  }
+  if (deduped.length > EMAIL_MONITOR_SEEN_LIMIT) {
+    deduped = deduped.slice(-EMAIL_MONITOR_SEEN_LIMIT);
+  }
+  var serialized = JSON.stringify(deduped);
+  while (deduped.length > 0 && Utilities.newBlob(serialized, 'text/plain').getBytes().length > EMAIL_MONITOR_SEEN_MAX_BYTES) {
+    var dropCount = Math.max(1, Math.floor(deduped.length * 0.1));
+    deduped = deduped.slice(dropCount);
+    serialized = JSON.stringify(deduped);
+  }
+  props.setProperty(EMAIL_MONITOR_PROP_SEEN, serialized);
+  return { count: deduped.length, bytes: Utilities.newBlob(serialized, 'text/plain').getBytes().length };
 }
 
 function pollNewEmails(maxCount) {
@@ -50,9 +73,16 @@ function pollNewEmails(maxCount) {
     seenMap[msgId] = true;
     processed.push({ subject: rec.subject, from: rec.from, importance: info.importance, category: info.category });
   }
-  if (seenList.length > EMAIL_MONITOR_SEEN_LIMIT) seenList = seenList.slice(-EMAIL_MONITOR_SEEN_LIMIT);
-  props.setProperty(EMAIL_MONITOR_PROP_SEEN, JSON.stringify(seenList));
-  return { ok: true, checkedThreads: threads.length, processedCount: processed.length, notifiedCount: notified, items: processed };
+  var seenStats = saveSeenEmailIds_(props, seenList);
+  return {
+    ok: true,
+    checkedThreads: threads.length,
+    processedCount: processed.length,
+    notifiedCount: notified,
+    seenStoredCount: seenStats.count,
+    seenStoredBytes: seenStats.bytes,
+    items: processed
+  };
 }
 
 function analyzeEmailWithGemini_(rec) {

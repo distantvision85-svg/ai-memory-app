@@ -1196,6 +1196,13 @@ function getTextEmbedding(text) {
   if (!cfg.geminiApiKey) {
     throw new Error('GEMINI_API_KEY is missing in Script Properties.');
   }
+  const cache = CacheService.getScriptCache();
+  if (cache.get('gemini_embed_http_402')) {
+    const cooldownErr = new Error('HTTP 402 billing cooldown active (models/gemini-embedding-001 prepayment credits depleted).');
+    cooldownErr.isBillingDepleted = true;
+    throw cooldownErr;
+  }
+
   const keyParam = encodeURIComponent(cfg.geminiApiKey);
   const candidates = ['models/gemini-embedding-001'];
 
@@ -1231,13 +1238,19 @@ function getTextEmbedding(text) {
       })
     });
     const code = resp.getResponseCode();
-    const raw = resp.getContentText();
+    const raw = resp.getContentText() || '';
     if (code >= 200 && code < 300) {
       const data = JSON.parse(raw);
       const values = data && data.embedding && data.embedding.values;
       if (Array.isArray(values) && values.length > 0) {
         return values;
       }
+    }
+    if (code === 402 || /prepayment credits are depleted/i.test(raw)) {
+      try { cache.put('gemini_embed_http_402', '1', 21600); } catch (e) {}
+      const billingErr = new Error(fullModel + ' HTTP 402: ' + raw.slice(0, 140));
+      billingErr.isBillingDepleted = true;
+      throw billingErr;
     }
     errs.push(fullModel + ' HTTP ' + code + ': ' + raw.slice(0, 140));
   }

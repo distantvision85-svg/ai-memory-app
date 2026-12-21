@@ -173,12 +173,15 @@ function rebuildEmbeddings() {
     }
   } catch (e) {}
 
-  let existingMap = {};
+  const existingByHash = {};
+  const existingMap = {};
   try {
     const existing = apiLoadFile('embeddings.json', 'processing');
     if (existing.ok && existing.content && Array.isArray(existing.content.items)) {
       existing.content.items.forEach(function(item) {
-        existingMap[item.sourceText] = item.embedding;
+        if (!item || !item.embedding) return;
+        if (item.sourceHash) existingByHash[item.sourceHash] = item.embedding;
+        if (item.sourceText) existingMap[item.sourceText] = item.embedding;
       });
     }
   } catch (e) {}
@@ -186,6 +189,8 @@ function rebuildEmbeddings() {
   const items = [];
   let newlyEmbedded = 0;
   let stoppedEarly = false;
+  let billingDepleted = false;
+  let billingError = '';
 
   for (let idx = 0; idx < rows.length; idx++) {
     const row = rows[idx];
@@ -209,19 +214,32 @@ function rebuildEmbeddings() {
 
     if (!sourceText) continue;
 
-    let vector = existingMap[sourceText];
+    // Hash-gate via computeSimpleHash so unchanged rows never burn API credits
+    const sourceHash = computeSimpleHash(sourceText);
+    let vector = existingByHash[sourceHash] || existingMap[sourceText];
     if (!vector) {
-      if (Date.now() - startMs > MAX_EXECUTION_MS) {
+      if (billingDepleted || Date.now() - startMs > MAX_EXECUTION_MS) {
         stoppedEarly = true;
         continue; // Preserve all remaining already-cached vectors in embeddings.json
       }
-      vector = getTextEmbedding(sourceText).map(function(v) { return Number(v.toFixed(5)); });
-      newlyEmbedded++;
-      Utilities.sleep(120);
+      try {
+        vector = getTextEmbedding(sourceText).map(function(v) { return Number(v.toFixed(5)); });
+        newlyEmbedded++;
+        Utilities.sleep(120);
+      } catch (embErr) {
+        if (embErr.isBillingDepleted || /HTTP 402|prepayment credits are depleted/i.test(embErr.message)) {
+          billingDepleted = true;
+          billingError = embErr.message;
+          stoppedEarly = true;
+          continue;
+        }
+        throw embErr;
+      }
     }
 
     items.push({
       rowIndex: idx + 2,
+      sourceHash: sourceHash,
       sourceText: sourceText,
       record: recordObj,
       embedding: vector
@@ -237,11 +255,13 @@ function rebuildEmbeddings() {
   apiSaveFile('embeddings.json', payload, 'processing');
 
   return {
-    ok: true,
+    ok: !billingDepleted,
     totalIndexed: items.length,
     newlyEmbedded: newlyEmbedded,
     reusedCachedVectors: items.length - newlyEmbedded,
-    stoppedEarly: stoppedEarly
+    stoppedEarly: stoppedEarly,
+    billingDepleted: billingDepleted,
+    error: billingDepleted ? billingError : undefined
   };
 }
 
@@ -288,7 +308,7 @@ function buildTopicPackages(maxUpdates) {
 
     const title = rec['Topic Title'] || rec['Title'] || ('Row ' + (idx + 2));
     const driveLink = rec['Drive Link'] || rec['Link'] || '';
-    const scope = rec['Canonical Scope'] || rec['Scope'] || '';
+    const scope = rec['Historical Scope'] || rec['Canonical Scope'] || rec['Scope'] || '';
     const linkedDocs = rec['Dependent / Linked Docs'] || rec['Linked Docs'] || '';
     const status = rec['Status'] || '';
     const lastUpdated = rec['Last Updated'] || '';
