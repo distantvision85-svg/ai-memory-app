@@ -1218,6 +1218,22 @@ function apiDeleteFile(fileName, folderKey, appId) {
 }
 
 
+function clearChunkedCache(prefix) {
+  if (!prefix) return;
+  try {
+    const cache = CacheService.getScriptCache();
+    const keys = [prefix, prefix + '_meta', prefix + '_count'];
+    const rawCount = cache.get(prefix + '_count') || cache.get(prefix + '_meta');
+    const parsedCount = parseInt(rawCount, 10);
+    const maxChunks = (!isNaN(parsedCount) && parsedCount > 0 && parsedCount <= 50) ? parsedCount : 20;
+    for (let i = 0; i < maxChunks; i++) {
+      keys.push(prefix + '_' + i);
+    }
+    cache.removeAll(keys);
+  } catch (e) {}
+}
+
+
 function loadCachedProcessingJson(fileName, cachePrefix) {
   if (cachePrefix && typeof getChunkedCache === 'function') {
     try {
