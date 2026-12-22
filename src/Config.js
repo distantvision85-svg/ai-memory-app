@@ -46,6 +46,11 @@ function getConfig() {
     braveApiKey: props.getProperty('BRAVE_API_KEY') || '',
     apiToken: props.getProperty('APP_API_TOKEN'),
     defaultProvider: (props.getProperty('DEFAULT_LLM_PROVIDER') || '').trim().toLowerCase(),
+    appsBackendUrl: (props.getProperty('APPS_BACKEND_URL') || 'https://apps-backend-659234514529.us-west1.run.app').trim().replace(/\/+$/, ''),
+    appsBackendToken: (props.getProperty('APPS_BACKEND_TOKEN') || props.getProperty('GSS_API_TOKEN') || '').trim(),
+    appsBackendUser: (props.getProperty('APPS_BACKEND_USER') || props.getProperty('GSS_AUTH_USER') || '').trim(),
+    appsBackendPass: (props.getProperty('APPS_BACKEND_PASS') || props.getProperty('GSS_AUTH_PASS') || '').trim(),
+    embeddingProvider: (props.getProperty('EMBEDDING_PROVIDER') || 'apps-backend').trim().toLowerCase(),
     geminiModels: models
   };
 }

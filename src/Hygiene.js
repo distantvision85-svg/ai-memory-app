@@ -173,25 +173,30 @@ function rebuildEmbeddings() {
     }
   } catch (e) {}
 
+  const activeProvider = cfg.embeddingProvider || 'apps-backend';
   const existingByHash = {};
   const existingMap = {};
+  let cachedEngine = activeProvider;
+  let cachedModel = '';
   try {
     const existing = apiLoadFile('embeddings.json', 'processing');
     if (existing.ok && existing.content && Array.isArray(existing.content.items)) {
-      existing.content.items.forEach(function(item) {
-        if (!item || !item.embedding) return;
-        if (item.sourceHash) existingByHash[item.sourceHash] = item.embedding;
-        if (item.sourceText) existingMap[item.sourceText] = item.embedding;
-      });
+      const prevProvider = String(existing.content.provider || 'gemini').trim().toLowerCase();
+      // Only reuse cached vectors if they were built by the same provider (prevents dimension mismatch)
+      if (prevProvider === activeProvider) {
+        cachedEngine = existing.content.engine || activeProvider;
+        cachedModel = existing.content.model || '';
+        existing.content.items.forEach(function(item) {
+          if (!item || !item.embedding) return;
+          if (item.sourceHash) existingByHash[item.sourceHash] = item.embedding;
+          if (item.sourceText) existingMap[item.sourceText] = item.embedding;
+        });
+      }
     }
   } catch (e) {}
 
-  const items = [];
-  let newlyEmbedded = 0;
-  let stoppedEarly = false;
-  let billingDepleted = false;
-  let billingError = '';
-
+  const prepared = [];
+  const pendingIndices = [];
   for (let idx = 0; idx < rows.length; idx++) {
     const row = rows[idx];
     const recordObj = {};
@@ -214,40 +219,61 @@ function rebuildEmbeddings() {
 
     if (!sourceText) continue;
 
-    // Hash-gate via computeSimpleHash so unchanged rows never burn API credits
     const sourceHash = computeSimpleHash(sourceText);
-    let vector = existingByHash[sourceHash] || existingMap[sourceText];
-    if (!vector) {
-      if (billingDepleted || Date.now() - startMs > MAX_EXECUTION_MS) {
-        stoppedEarly = true;
-        continue; // Preserve all remaining already-cached vectors in embeddings.json
-      }
-      try {
-        vector = getTextEmbedding(sourceText).map(function(v) { return Number(v.toFixed(5)); });
-        newlyEmbedded++;
-        Utilities.sleep(120);
-      } catch (embErr) {
-        if (embErr.isBillingDepleted || /HTTP 402|prepayment credits are depleted/i.test(embErr.message)) {
-          billingDepleted = true;
-          billingError = embErr.message;
-          stoppedEarly = true;
-          continue;
-        }
-        throw embErr;
-      }
-    }
-
-    items.push({
+    const cachedVec = existingByHash[sourceHash] || existingMap[sourceText] || null;
+    const entry = {
       rowIndex: idx + 2,
       sourceHash: sourceHash,
       sourceText: sourceText,
       record: recordObj,
-      embedding: vector
-    });
+      embedding: cachedVec
+    };
+    prepared.push(entry);
+    if (!cachedVec) pendingIndices.push(prepared.length - 1);
   }
+
+  let newlyEmbedded = 0;
+  let stoppedEarly = false;
+  let billingDepleted = false;
+  let billingError = '';
+  const BATCH_SIZE = 32;
+
+  for (let start = 0; start < pendingIndices.length; start += BATCH_SIZE) {
+    if (billingDepleted || Date.now() - startMs > MAX_EXECUTION_MS) {
+      stoppedEarly = true;
+      break;
+    }
+    const sliceIdx = pendingIndices.slice(start, start + BATCH_SIZE);
+    const batchTexts = sliceIdx.map(function(i) { return prepared[i].sourceText; });
+    try {
+      const batchRes = getBatchTextEmbeddings(batchTexts);
+      cachedEngine = batchRes.engine || cachedEngine;
+      cachedModel = batchRes.model || cachedModel;
+      for (let j = 0; j < sliceIdx.length; j++) {
+        const vec = batchRes.embeddings[j];
+        if (Array.isArray(vec) && vec.length > 0) {
+          prepared[sliceIdx[j]].embedding = vec.map(function(v) { return Number(Number(v).toFixed(5)); });
+          newlyEmbedded++;
+        }
+      }
+    } catch (embErr) {
+      if (embErr.isBillingDepleted || /HTTP 402|prepayment credits are depleted/i.test(embErr.message)) {
+        billingDepleted = true;
+        billingError = embErr.message;
+        stoppedEarly = true;
+        break;
+      }
+      throw embErr;
+    }
+  }
+
+  const items = prepared.filter(function(entry) { return Array.isArray(entry.embedding) && entry.embedding.length > 0; });
 
   const payload = {
     updatedAt: new Date().toISOString(),
+    provider: activeProvider,
+    engine: cachedEngine,
+    model: cachedModel,
     count: items.length,
     items: items
   };
@@ -256,6 +282,9 @@ function rebuildEmbeddings() {
 
   return {
     ok: !billingDepleted,
+    provider: activeProvider,
+    engine: cachedEngine,
+    model: cachedModel,
     totalIndexed: items.length,
     newlyEmbedded: newlyEmbedded,
     reusedCachedVectors: items.length - newlyEmbedded,

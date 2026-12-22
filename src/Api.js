@@ -526,9 +526,59 @@ function apiSemanticSearch(query, topK, minScore, options) {
     return { ok: false, error: 'embeddings.json not found. Run rebuildEmbeddings first.' };
   }
 
+  const limit = Math.min(Math.max(Number(topK) || 5, 1), 25);
+  const threshold = typeof minScore === 'number' ? minScore : 0;
+  const includeArchived = Boolean(opts.includeArchived);
+  const statusFilter = opts.statusFilter ? String(opts.statusFilter).trim().toLowerCase() : '';
+
+  const filteredItems = loadedContent.items.filter(function(item) {
+    const rec = item.record || {};
+    const status = String(rec['Status'] || '').trim().toLowerCase();
+    if (statusFilter) {
+      return status === statusFilter;
+    }
+    if (!includeArchived && (status === 'superseded' || status === 'archived')) {
+      return false;
+    }
+    return true;
+  });
+
+  // 1. Primary path: delegate hybrid Dense + Okapi BM25 + RRF search to apps-backend
+  const cfg = getConfig();
+  let backendFallbackReason = null;
+  if (cfg.appsBackendUrl && cfg.embeddingProvider !== 'gemini') {
+    try {
+      const resp = UrlFetchApp.fetch(cfg.appsBackendUrl + '/api/retrieval/search', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: getAppsBackendHeaders_(cfg),
+        muteHttpExceptions: true,
+        payload: JSON.stringify({
+          query: cleanQuery,
+          items: filteredItems,
+          topK: limit,
+          minScore: threshold,
+          rerank: Boolean(opts.rerank)
+        })
+      });
+      const code = resp.getResponseCode();
+      const raw = resp.getContentText() || '';
+      if (code >= 200 && code < 300) {
+        const data = JSON.parse(raw);
+        if (data && data.ok && Array.isArray(data.matches)) {
+          return data;
+        }
+      }
+      backendFallbackReason = 'apps-backend /api/retrieval/search HTTP ' + code + ': ' + raw.slice(0, 140);
+    } catch (err) {
+      backendFallbackReason = String(err && err.message ? err.message : err).slice(0, 180);
+    }
+  }
+
+  // 2. Fallback path: local Apps Script vector / keyword scoring
   let queryVec = null;
   let searchMode = 'vector';
-  let fallbackReason = null;
+  let fallbackReason = backendFallbackReason;
   try {
     queryVec = getTextEmbedding(cleanQuery);
   } catch (err) {
@@ -536,36 +586,20 @@ function apiSemanticSearch(query, topK, minScore, options) {
     fallbackReason = String(err && err.message ? err.message : err).slice(0, 180);
   }
 
-  const limit = Math.min(Math.max(Number(topK) || 5, 1), 25);
-  const threshold = typeof minScore === 'number' ? minScore : 0;
-  const includeArchived = Boolean(opts.includeArchived);
-  const statusFilter = opts.statusFilter ? String(opts.statusFilter).trim().toLowerCase() : '';
-
   const stopWords = { the:1, and:1, for:1, with:1, from:1, into:1, that:1, this:1, of:1, to:1, in:1, on:1, at:1, by:1, an:1, is:1, it:1, or:1, be:1, as:1 };
   const qLower = cleanQuery.toLowerCase();
   const qTokens = Array.from(new Set(
     qLower.split(/[^a-z0-9]+/).filter(function(t) { return t.length >= 2 && !stopWords[t]; })
   ));
 
-  const scored = loadedContent.items
-    .filter(function(item) {
-      const rec = item.record || {};
-      const status = String(rec['Status'] || '').trim().toLowerCase();
-      if (statusFilter) {
-        return status === statusFilter;
-      }
-      if (!includeArchived && (status === 'superseded' || status === 'archived')) {
-        return false;
-      }
-      return true;
-    })
+  const scored = filteredItems
     .map(function(item) {
       const rec = item.record || {};
       const title = String(rec['Topic Title'] || rec['Title'] || '').trim();
       const sourceText = String(item.sourceText || '');
       let score = 0;
 
-      if (queryVec) {
+      if (queryVec && Array.isArray(item.embedding) && item.embedding.length === queryVec.length) {
         score = cosineSimilarity(queryVec, item.embedding);
       } else if (qTokens.length > 0) {
         const hay = sourceText.toLowerCase();
@@ -1191,7 +1225,87 @@ function loadCachedProcessingJson(fileName, cachePrefix) {
 }
 
 
+function getAppsBackendHeaders_(cfg) {
+  const headers = {};
+  if (cfg.appsBackendToken) {
+    headers['Authorization'] = 'Bearer ' + cfg.appsBackendToken;
+  } else if (cfg.appsBackendUser && cfg.appsBackendPass) {
+    headers['Authorization'] = 'Basic ' + Utilities.base64Encode(cfg.appsBackendUser + ':' + cfg.appsBackendPass);
+  }
+  return headers;
+}
+
+function getBatchTextEmbeddings(texts) {
+  if (!Array.isArray(texts) || texts.length === 0) {
+    return { embeddings: [], engine: 'none', model: 'none' };
+  }
+  const cfg = getConfig();
+  if (cfg.appsBackendUrl && cfg.embeddingProvider !== 'gemini') {
+    const resp = UrlFetchApp.fetch(cfg.appsBackendUrl + '/api/retrieval/embed', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: getAppsBackendHeaders_(cfg),
+      muteHttpExceptions: true,
+      payload: JSON.stringify({
+        texts: texts.map(function(t) { return String(t || '').slice(0, 8000); })
+      })
+    });
+    const code = resp.getResponseCode();
+    const raw = resp.getContentText() || '';
+    if (code >= 200 && code < 300) {
+      const data = JSON.parse(raw);
+      if (data && data.ok && Array.isArray(data.embeddings) && data.embeddings.length === texts.length) {
+        return {
+          embeddings: data.embeddings,
+          engine: data.engine || 'apps-backend',
+          model: data.model || 'apps-backend'
+        };
+      }
+    }
+    if (!cfg.geminiApiKey) {
+      throw new Error('apps-backend /api/retrieval/embed HTTP ' + code + ': ' + raw.slice(0, 160));
+    }
+  }
+
+  // Fallback to per-text Gemini embeddings when EMBEDDING_PROVIDER=gemini or backend fails
+  const vectors = texts.map(function(t) {
+    const v = getGeminiTextEmbedding_(t);
+    Utilities.sleep(120);
+    return v;
+  });
+  return { embeddings: vectors, engine: 'gemini', model: 'models/gemini-embedding-001' };
+}
+
 function getTextEmbedding(text) {
+  const cfg = getConfig();
+  if (cfg.appsBackendUrl && cfg.embeddingProvider !== 'gemini') {
+    try {
+      const resp = UrlFetchApp.fetch(cfg.appsBackendUrl + '/api/retrieval/embed', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: getAppsBackendHeaders_(cfg),
+        muteHttpExceptions: true,
+        payload: JSON.stringify({ text: String(text || '').slice(0, 8000) })
+      });
+      const code = resp.getResponseCode();
+      const raw = resp.getContentText() || '';
+      if (code >= 200 && code < 300) {
+        const data = JSON.parse(raw);
+        if (data && data.ok && Array.isArray(data.embedding) && data.embedding.length > 0) {
+          return data.embedding;
+        }
+      }
+      if (!cfg.geminiApiKey) {
+        throw new Error('apps-backend /api/retrieval/embed HTTP ' + code + ': ' + raw.slice(0, 160));
+      }
+    } catch (err) {
+      if (!cfg.geminiApiKey) throw err;
+    }
+  }
+  return getGeminiTextEmbedding_(text);
+}
+
+function getGeminiTextEmbedding_(text) {
   const cfg = getConfig();
   if (!cfg.geminiApiKey) {
     throw new Error('GEMINI_API_KEY is missing in Script Properties.');
