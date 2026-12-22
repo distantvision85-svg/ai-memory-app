@@ -31,3 +31,16 @@ jobs:
         run: |
           clasp push --force
           clasp deploy -i AKfycbypnDPz0SVEkMsBnmCAh9attf9o-Q2mFxIA56w3bDXBU6smdZmYshJYPjve9f3zVRg0 -d "GitHub Actions ${GITHUB_SHA::7}"
+      - name: Trigger Drive mirror refresh
+        env:
+          WEBHOOK_URL: ${{ secrets.MIRROR_WEBHOOK_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.MIRROR_WEBHOOK_TOKEN }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "MIRROR_WEBHOOK_URL not set; skipping mirror refresh."
+            exit 0
+          fi
+          curl -sfL -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"token\":\"${WEBHOOK_TOKEN}\",\"sha\":\"${GITHUB_SHA}\"}" \
+            "$WEBHOOK_URL" || echo "::warning::Drive mirror webhook failed"
