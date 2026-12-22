@@ -260,7 +260,8 @@ function handleSmartPatchStatus_(token) {
     runnerSteps: runnerSteps,
     pagesRun: pagesRun,
     targetRepo: targetRepo,
-    errorIndex: errorIndex
+    errorIndex: errorIndex,
+    recentProcessed: recentProcessed
   });
 
   var triggerInstalled = ScriptApp.getProjectTriggers().some(function(t) {
@@ -374,17 +375,28 @@ function computePipelineProgress_(ctx) {
     };
   }
 
-  // Case E: Clean idle / latest release live
+  // Case E: Clean idle / latest release live (prefer newest recentProcessed if newer than errorIndex)
   var latestRepoEntry = (ctx.errorIndex && ctx.errorIndex.repos && targetRepo) ? ctx.errorIndex.repos[targetRepo] : null;
   var livePatch = (latestRepoEntry && latestRepoEntry.patch_name) ? latestRepoEntry.patch_name : activePatch;
+  var liveRepo = targetRepo;
+  var latestTs = (latestRepoEntry && latestRepoEntry.updated_at) ? latestRepoEntry.updated_at : '';
+  var recentProc = ctx.recentProcessed || [];
+  if (recentProc.length > 0 && recentProc[0].name && (!latestTs || (recentProc[0].updated_at && recentProc[0].updated_at > latestTs))) {
+    livePatch = recentProc[0].name;
+    var parsedProc = parsePatchFilename_(livePatch);
+    if (parsedProc && parsedProc.slug) {
+      liveRepo = SP_CONFIG.REPO_ALIASES[parsedProc.slug.toLowerCase()] || parsedProc.slug;
+    }
+  }
+  var livePagesUrl = liveRepo ? ('https://' + SP_CONFIG.GITHUB_OWNER + '.github.io/' + liveRepo + '/') : pagesUrl;
   return {
     state: 'idle',
     percent: livePatch ? 100 : 0,
-    stage: livePatch ? ('Live: ' + targetRepo + ' (' + livePatch + ')') : 'Idle — watching PatchUpdates',
+    stage: livePatch ? ('Live: ' + liveRepo + ' (' + livePatch + ')') : 'Idle — watching PatchUpdates',
     patch_name: livePatch,
-    target_repo: targetRepo,
+    target_repo: liveRepo,
     run_url: runnerRun ? runnerRun.html_url : '',
-    pages_url: pagesUrl
+    pages_url: livePagesUrl
   };
 }
 
