@@ -455,6 +455,62 @@ function apiGetModel(modelKeyOrName, folderKey, appId) {
   };
 }
 
+function mergeModelRecord(existing, incomingSpecs, incomingRefs, meta, forceOverwrite) {
+  const nowIso = new Date().toISOString();
+  const base = (existing && typeof existing === 'object') ? JSON.parse(JSON.stringify(existing)) : {};
+  const info = meta || {};
+  const record = {
+    modelKey: info.modelKey || base.modelKey || slugifyTopicKey(info.modelName || 'model'),
+    modelName: info.modelName || base.modelName || '',
+    category: info.category || base.category || 'general',
+    summary: base.summary || '',
+    specs: (base.specs && typeof base.specs === 'object') ? base.specs : {},
+    references: Array.isArray(base.references) ? base.references.slice() : [],
+    requestedFields: Array.isArray(info.requestedFields) && info.requestedFields.length
+      ? info.requestedFields.slice()
+      : (Array.isArray(base.requestedFields) ? base.requestedFields.slice() : []),
+    createdAt: base.createdAt || nowIso,
+    updatedAt: nowIso
+  };
+
+  const tierRank = function(entry) {
+    const c = String((entry && typeof entry === 'object' ? (entry.tier || entry.confidence) : '') || '').toLowerCase();
+    if (c === 'verified' || c === 'measured' || c === 'oem' || c === 'high') return 3;
+    if (c === 'medium' || c === 'standard') return 2;
+    if (c === 'low' || c === 'estimate') return 1;
+    return 1;
+  };
+
+  const promoted = [];
+  const skippedLowerTier = [];
+  const specsObj = (incomingSpecs && typeof incomingSpecs === 'object') ? incomingSpecs : {};
+  Object.keys(specsObj).forEach(function(k) {
+    const incomingVal = specsObj[k];
+    if (incomingVal === null || incomingVal === undefined || incomingVal === '') return;
+    const prevVal = record.specs[k];
+    if (prevVal === undefined || prevVal === null || prevVal === '' || forceOverwrite) {
+      record.specs[k] = incomingVal;
+      promoted.push(k);
+    } else if (tierRank(incomingVal) >= tierRank(prevVal)) {
+      record.specs[k] = incomingVal;
+      promoted.push(k);
+    } else {
+      skippedLowerTier.push(k);
+    }
+  });
+
+  if (Array.isArray(incomingRefs)) {
+    incomingRefs.forEach(function(ref) {
+      if (ref && record.references.indexOf(ref) === -1) {
+        record.references.push(ref);
+      }
+    });
+  }
+
+  return { record: record, promoted: promoted, skippedLowerTier: skippedLowerTier };
+}
+
+
 function apiUpsertModel(body) {
   const modelName = String(body.modelName || body.modelKey || '').trim();
   if (!modelName) {
@@ -1214,6 +1270,49 @@ function apiDeleteFile(fileName, folderKey, appId) {
     };
   } finally {
     lock.releaseLock();
+  }
+}
+
+
+function getChunkedCache(prefix) {
+  if (!prefix) return null;
+  try {
+    const cache = CacheService.getScriptCache();
+    const rawCount = cache.get(prefix + '_count');
+    const count = parseInt(rawCount, 10);
+    if (isNaN(count) || count <= 0 || count > 20) return null;
+    const keys = [];
+    for (let i = 0; i < count; i++) keys.push(prefix + '_' + i);
+    const map = cache.getAll(keys);
+    const parts = [];
+    for (let i = 0; i < count; i++) {
+      const part = map[prefix + '_' + i];
+      if (typeof part !== 'string') return null;
+      parts.push(part);
+    }
+    return parts.join('');
+  } catch (e) {
+    return null;
+  }
+}
+
+function putChunkedCache(prefix, content, ttlSec) {
+  if (!prefix || typeof content !== 'string' || !content) return false;
+  try {
+    const CHUNK_SIZE = 85000;
+    const MAX_CHUNKS = 20;
+    const count = Math.ceil(content.length / CHUNK_SIZE);
+    if (count > MAX_CHUNKS) return false;
+    const ttl = Math.max(60, Math.min(Number(ttlSec) || 1800, 21600));
+    const entries = {};
+    entries[prefix + '_count'] = String(count);
+    for (let i = 0; i < count; i++) {
+      entries[prefix + '_' + i] = content.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+    }
+    CacheService.getScriptCache().putAll(entries, ttl);
+    return true;
+  } catch (e) {
+    return false;
   }
 }
 

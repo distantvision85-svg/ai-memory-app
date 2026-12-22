@@ -924,7 +924,7 @@
 
       function savePushSettings() {
         const enabled = !!document.getElementById('push-toggle').checked;
-        const topic = (document.getElementById('ntfy-topic') || {}).value.trim();
+        const topic = ((document.getElementById('ntfy-topic') || {}).value || '').trim();
         const st = document.getElementById('push-status');
         st.textContent = 'Saving push settings...';
         google.script.run

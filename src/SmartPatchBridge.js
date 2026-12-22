@@ -298,12 +298,23 @@ function computePipelineProgress_(ctx) {
   var runnerRun = ctx.runnerRun;
   var steps = ctx.runnerSteps || [];
   var pagesRun = ctx.pagesRun;
-  var targetRepo = ctx.targetRepo || '';
-  var pagesUrl = targetRepo ? ('https://' + SP_CONFIG.GITHUB_OWNER + '.github.io/' + targetRepo + '/') : '';
-
   var activePatch = (pending.length > 0 && pending[0].name)
     ? pending[0].name
     : (activeJob && activeJob.patch_name ? activeJob.patch_name : '');
+
+  var targetRepo = ctx.targetRepo || '';
+  if (pending.length > 0 && pending[0].name) {
+    var parsedPending = parsePatchFilename_(pending[0].name);
+    if (parsedPending && parsedPending.slug) {
+      var slugKey = normalizeSlug_(parsedPending.slug);
+      if (SP_CONFIG.REPO_ALIASES && SP_CONFIG.REPO_ALIASES[slugKey]) {
+        targetRepo = SP_CONFIG.REPO_ALIASES[slugKey];
+      } else if (!targetRepo || normalizeSlug_(targetRepo) !== slugKey) {
+        targetRepo = parsedPending.slug;
+      }
+    }
+  }
+  var pagesUrl = targetRepo ? ('https://' + SP_CONFIG.GITHUB_OWNER + '.github.io/' + targetRepo + '/') : '';
 
   // Case A: Runner workflow is actively queued or in_progress
   if (runnerRun && (runnerRun.status === 'queued' || runnerRun.status === 'in_progress')) {
