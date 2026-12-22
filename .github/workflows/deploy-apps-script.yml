@@ -52,18 +52,25 @@ jobs:
             -H "Content-Type: application/json" \
             -d "{\"token\":\"${WEBHOOK_TOKEN}\",\"sha\":\"${GITHUB_SHA}\"}" \
             "$WEBHOOK_URL" || echo "::warning::Drive mirror webhook failed"
-      - name: Smoke-test live tph_status endpoint
+      - name: Smoke-test live Web App deployment
         env:
-          WEBHOOK_URL: ${{ secrets.MIRROR_WEBHOOK_URL }}
-          WEBHOOK_TOKEN: ${{ secrets.MIRROR_WEBHOOK_TOKEN }}
+          APP_TOKEN: ${{ secrets.AI_MEMORY_TOKEN }}
         run: |
-          if [ -z "$WEBHOOK_URL" ] || [ -z "$WEBHOOK_TOKEN" ]; then
-            echo "Webhook secrets not set; skipping smoke test."
-            exit 0
+          EXEC_URL="https://script.google.com/macros/s/AKfycbypnDPz0SVEkMsBnmCAh9attf9o-Q2mFxIA56w3bDXBU6smdZmYshJYPjve9f3zVRg0/exec"
+          if [ -n "$APP_TOKEN" ]; then
+            RESP=$(curl -sfL "${EXEC_URL}?action=tph_status&token=${APP_TOKEN}")
+            node -e "
+              const d = JSON.parse(process.argv[1]);
+              if (!d.ok) throw new Error('tph_status returned ok!=true');
+              console.log('Authenticated smoke test OK | pending:', (d.pending || []).length);
+            " "$RESP"
+          else
+            RESP=$(curl -sfL "${EXEC_URL}?action=tph_status")
+            node -e "
+              const d = JSON.parse(process.argv[1]);
+              if (d.code !== 'UNAUTHORIZED' && !d.ok) {
+                throw new Error('Unexpected response: ' + JSON.stringify(d));
+              }
+              console.log('Live JSON smoke test OK (auth gate active, code=' + (d.code || 'OK') + ')');
+            " "$RESP"
           fi
-          RESP=$(curl -sfL "${WEBHOOK_URL}?action=tph_status&token=${WEBHOOK_TOKEN}")
-          node -e "
-            const d = JSON.parse(process.argv[1]);
-            if (!d.ok) throw new Error('tph_status returned ok!=true');
-            console.log('Smoke test OK | pending:', (d.pending || []).length, '| actions_scope_missing:', !!d.actions_scope_missing);
-          " "$RESP"
