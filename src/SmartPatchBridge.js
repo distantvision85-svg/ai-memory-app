@@ -1,5 +1,5 @@
 /**
- * SmartPatchBridge — Universal All-Apps Cloud Patch Dispatcher & Webhook
+ * SmartPatchBridge — Universal All-Apps Cloud Patch Dispatcher, Webhook & Live Dashboard API
  * Drop this file into your existing "AI Memory App" Google Apps Script project.
  *
  * Replaces BOTH rclone and Termux for all GitHub-hosted apps under distantvision85-svg:
@@ -10,16 +10,23 @@
  *   2. handleSmartPatchWebhook_(payload) receives SUCCESS / FAILED callbacks from
  *      GitHub Actions, archives the patch, updates patch-error-index.json in Drive,
  *      enforces the 3-retry circuit breaker, and emails [TPH-ERROR] to wake Gemini.
+ *   3. handleSmartPatchStatus_(token) & handleSmartPatchPollNow_(token) power the
+ *      Patch Handler Cloud Dashboard PWA with real-time 0%-100% progress & live terminal logs.
  *
  * Required Script Properties (already configured in AI Memory App):
- *   - GITHUB_SYNC_TOKEN  (GitHub PAT with Contents: Read and write)
- *   - APP_API_TOKEN      (Shared webhook secret)
+ *   - GITHUB_SYNC_TOKEN  (GitHub PAT with Contents: Read and write + Actions: Read-only for live step progress)
+ *   - APP_API_TOKEN      (Shared API & webhook secret)
  * Optional Script Properties (only if ENABLE_TELEGRAM = true):
  *   - TELEGRAM_BOT_TOKEN
  *   - TELEGRAM_CHAT_ID
  *
+ * Hook into your existing doGet(e) in Api:
+ *   if (e.parameter.action === 'tph_status') return handleSmartPatchStatus_(e.parameter.token);
+ *   if (e.parameter.action === 'tph_poll_now') return handleSmartPatchPollNow_(e.parameter.token);
+ *
  * Hook into your existing doPost(e) in Api:
  *   if (body.action === 'tph_report') return handleSmartPatchWebhook_(body);
+ *   if (body.action === 'tph_poll_now') return handleSmartPatchPollNow_(body.token);
  */
 
 const SP_CONFIG = {
@@ -28,11 +35,14 @@ const SP_CONFIG = {
   RUNNER_REPO: 'smart-patch-runner',
   ALERT_EMAIL: 'distantvision85@gmail.com',
   MAX_AUTO_FIX_RETRIES: 3,
-  ENABLE_TELEGRAM: false, // Set to true if you also want Telegram push pings
-  // Optional overrides when a patch prefix differs from the GitHub repo name:
+  ENABLE_TELEGRAM: false,
   REPO_ALIASES: {
     'insulation-pro': 'Insulation-Pro',
-    'insulation-pro-web': 'Insulation-Pro'
+    'insulation-pro-web': 'Insulation-Pro',
+    'app-factory': 'App-Factory',
+    'apps-backend': 'apps-backend',
+    'ai-memory-app': 'ai-memory-app',
+    'patch-handler': 'patch-handler'
   }
 };
 
@@ -49,6 +59,7 @@ function installSmartPatchTrigger() {
     .timeBased()
     .everyMinutes(1)
     .create();
+  appendEventLog_('BRIDGE', 'Installed 1-minute pollTermuxDrops trigger.');
   Logger.log('Installed 1-minute pollTermuxDrops trigger.');
 }
 
@@ -64,8 +75,6 @@ function pollTermuxDrops() {
     var ghToken = props.getProperty('GITHUB_SYNC_TOKEN');
     if (!ghToken) throw new Error('Missing GITHUB_SYNC_TOKEN in Script Properties');
 
-    pruneExpiredInflightKeys_(props);
-
     var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
     var files = folder.getFiles();
 
@@ -74,7 +83,6 @@ function pollTermuxDrops() {
       var name = file.getName();
       var mime = file.getMimeType();
 
-      // Skip non-patch files, Google Docs conversions, and archived/ignored names
       if (!name.toLowerCase().endsWith('.patch')) continue;
       if (mime === MimeType.GOOGLE_DOCS) continue;
       if (/^(OLD_DOC_|APPLIED_|FAILED_|IGNORED_)/i.test(name)) continue;
@@ -83,12 +91,15 @@ function pollTermuxDrops() {
       var inflightKey = 'TPH_INFLIGHT_' + fileId;
       var inflightTs = props.getProperty(inflightKey);
       if (inflightTs && (Date.now() - Number(inflightTs)) < 15 * 60 * 1000) {
-        continue; // Already running in GitHub Actions (15-min guard)
+        continue;
       }
 
       var parsed = parsePatchFilename_(name);
+      appendEventLog_('DRIVE', 'Detected ' + name + ' (' + file.getSize() + ' B)');
+
       var targetRepo = resolveTargetRepo_(parsed.slug, ghToken);
       if (!targetRepo) {
+        appendEventLog_('ERROR', 'No repo matched slug "' + parsed.slug + '" for ' + name);
         recordAndNotifyFailure_({
           repo: parsed.slug,
           patch_name: name,
@@ -106,7 +117,6 @@ function pollTermuxDrops() {
       var incomingPath = 'incoming/' + idPrefix + '-' + name;
       var jobPath = 'incoming/' + idPrefix + '.json';
 
-      // 1. Commit the patch file first
       commitFileToGitHub_(
         ghToken,
         SP_CONFIG.GITHUB_OWNER,
@@ -116,7 +126,6 @@ function pollTermuxDrops() {
         'chore(incoming): upload ' + name + ' for ' + targetRepo + ' [skip ci]'
       );
 
-      // 2. Commit the JSON job manifest (this push triggers smart-patch.yml automatically)
       var jobManifest = JSON.stringify({
         target_repo: targetRepo,
         patch_path: incomingPath,
@@ -135,8 +144,15 @@ function pollTermuxDrops() {
         'chore(queue): trigger ' + name + ' for ' + targetRepo
       );
 
-      // 3. Mark in-flight ONLY after both commits succeed
       props.setProperty(inflightKey, String(Date.now()));
+      props.setProperty('TPH_ACTIVE_JOB', JSON.stringify({
+        file_id: fileId,
+        patch_name: name,
+        target_repo: targetRepo,
+        version: parsed.version,
+        queued_at: new Date().toISOString()
+      }));
+      appendEventLog_('BRIDGE', 'Queued ' + name + ' -> ' + targetRepo + ' (smart-patch-runner triggered)');
       Logger.log('Queued ' + name + ' -> ' + targetRepo);
     }
   } finally {
@@ -144,107 +160,356 @@ function pollTermuxDrops() {
   }
 }
 
-function pruneExpiredInflightKeys_(props) {
-  var allProps = props.getProperties();
-  var now = Date.now();
-  var maxAgeMs = 15 * 60 * 1000;
-  Object.keys(allProps).forEach(function(key) {
-    if (key.indexOf('TPH_INFLIGHT_') !== 0) return;
-    var ts = Number(allProps[key]);
-    if (!ts || isNaN(ts) || (now - ts) >= maxAgeMs) {
-      props.deleteProperty(key);
-    }
-  });
-}
-
 /**
- * Returns SmartPatchBridge status, in-flight jobs, pending patches, and patch-error-index.json.
- * @param {string} token Shared API token from ?token=.
- * @returns {GoogleAppsScript.Content.TextOutput} JSON response.
- */
-function handleSmartPatchStatus_(token) {
-  var props = PropertiesService.getScriptProperties();
-  var expectedToken = props.getProperty('APP_API_TOKEN');
-  if (!expectedToken || String(token || '').trim() !== expectedToken) {
-    return jsonResponse_({ ok: false, error: 'Unauthorized' });
-  }
-
-  pruneExpiredInflightKeys_(props);
-  var allProps = props.getProperties();
-  var inflight = [];
-  Object.keys(allProps).forEach(function(k) {
-    if (k.indexOf('TPH_INFLIGHT_') === 0) {
-      inflight.push({
-        fileId: k.slice('TPH_INFLIGHT_'.length),
-        startedAt: new Date(Number(allProps[k])).toISOString()
-      });
-    }
-  });
-
-  var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
-  var pendingPatches = [];
-  var files = folder.getFiles();
-  while (files.hasNext()) {
-    var f = files.next();
-    var name = f.getName();
-    if (!name.toLowerCase().endsWith('.patch')) continue;
-    if (f.getMimeType() === MimeType.GOOGLE_DOCS) continue;
-    if (/^(OLD_DOC_|APPLIED_|FAILED_|IGNORED_)/i.test(name)) continue;
-    pendingPatches.push({ id: f.getId(), name: name, updatedAt: f.getLastUpdated().toISOString() });
-  }
-
-  var indexFile = null;
-  if (typeof getNewestFileByName_ === 'function') {
-    indexFile = getNewestFileByName_(folder, 'patch-error-index.json');
-  } else {
-    var iter = folder.getFilesByName('patch-error-index.json');
-    if (iter.hasNext()) indexFile = iter.next();
-  }
-  var errorIndex = { updated_at: '', repos: {} };
-  if (indexFile) {
-    try {
-      errorIndex = JSON.parse(indexFile.getBlob().getDataAsString('UTF-8'));
-    } catch (e) {}
-  }
-
-  var triggerInstalled = ScriptApp.getProjectTriggers().some(function(t) {
-    return t.getHandlerFunction() === 'pollTermuxDrops';
-  });
-
-  return jsonResponse_({
-    ok: true,
-    triggerInstalled: triggerInstalled,
-    inflightCount: inflight.length,
-    inflight: inflight,
-    pendingPatches: pendingPatches,
-    errorIndex: errorIndex
-  });
-}
-
-/**
- * Triggers an immediate poll of PatchUpdates via pollTermuxDrops().
- * @param {string} token Shared API token from ?token=.
- * @returns {GoogleAppsScript.Content.TextOutput} JSON response.
+ * Manual trigger endpoint for Patch Handler Dashboard ("Poll Drive Now").
  */
 function handleSmartPatchPollNow_(token) {
   var props = PropertiesService.getScriptProperties();
   var expectedToken = props.getProperty('APP_API_TOKEN');
-  if (!expectedToken || String(token || '').trim() !== expectedToken) {
+  if (!expectedToken || token !== expectedToken) {
+    return jsonResponse_({ ok: false, error: 'Unauthorized' });
+  }
+  appendEventLog_('BRIDGE', 'Manual Drive poll triggered from dashboard.');
+  pollTermuxDrops();
+  return handleSmartPatchStatus_(token);
+}
+
+/**
+ * Live status endpoint for Patch Handler Dashboard PWA.
+ * Returns real-time 0%-100% pipeline progress, GitHub Actions steps, Drive queue,
+ * error index, recent history, and rolling cloud event log.
+ */
+function handleSmartPatchStatus_(token) {
+  var props = PropertiesService.getScriptProperties();
+  var expectedToken = props.getProperty('APP_API_TOKEN');
+  if (!expectedToken || token !== expectedToken) {
     return jsonResponse_({ ok: false, error: 'Unauthorized' });
   }
 
+  var ghToken = props.getProperty('GITHUB_SYNC_TOKEN') || '';
+  var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
+
+  // 1. Scan Drive PatchUpdates root for pending .patch files & error index
+  var pending = [];
+  var errorIndex = { updated_at: '', repos: {} };
+  var files = folder.getFiles();
+  while (files.hasNext()) {
+    var f = files.next();
+    var fname = f.getName();
+    if (fname === 'patch-error-index.json') {
+      try {
+        errorIndex = JSON.parse(f.getBlob().getDataAsString('UTF-8'));
+      } catch (e) {}
+      continue;
+    }
+    if (!fname.toLowerCase().endsWith('.patch')) continue;
+    if (f.getMimeType() === MimeType.GOOGLE_DOCS) continue;
+    if (/^(OLD_DOC_|APPLIED_|FAILED_|IGNORED_)/i.test(fname)) continue;
+    var fid = f.getId();
+    var inflightTs = props.getProperty('TPH_INFLIGHT_' + fid);
+    pending.push({
+      id: fid,
+      name: fname,
+      size: f.getSize(),
+      created_at: f.getDateCreated().toISOString(),
+      inflight: Boolean(inflightTs && (Date.now() - Number(inflightTs)) < 15 * 60 * 1000)
+    });
+  }
+
+  // 2. Active job metadata & recent Processed / Failed items
+  var activeJob = null;
   try {
-    pollTermuxDrops();
-    return jsonResponse_({
-      ok: true,
-      polled: true,
-      timestamp: new Date().toISOString()
+    var rawActive = props.getProperty('TPH_ACTIVE_JOB');
+    if (rawActive) activeJob = JSON.parse(rawActive);
+  } catch (e) {}
+
+  var recentProcessed = listRecentSubfolderFiles_(folder, 'Processed', 8);
+  var recentFailed = listRecentSubfolderFiles_(folder, 'Failed', 5);
+
+  // 3. Query GitHub Actions runner status + live job steps
+  var runnerRun = null;
+  var runnerSteps = [];
+  var actionsScopeMissing = false;
+  if (ghToken) {
+    var runInfo = fetchLatestRunnerRun_(ghToken);
+    actionsScopeMissing = runInfo.scopeMissing;
+    runnerRun = runInfo.run;
+    runnerSteps = runInfo.steps;
+  }
+
+  // Determine most relevant target repo for GitHub Pages deploy check
+  var targetRepo = (activeJob && activeJob.target_repo) ? activeJob.target_repo : '';
+  if (!targetRepo && errorIndex && errorIndex.repos) {
+    var latestTs = '';
+    for (var rName in errorIndex.repos) {
+      var rEntry = errorIndex.repos[rName];
+      if (rEntry && rEntry.updated_at && rEntry.updated_at > latestTs) {
+        latestTs = rEntry.updated_at;
+        targetRepo = rName;
+      }
+    }
+  }
+
+  var pagesRun = (ghToken && targetRepo) ? fetchLatestPagesRun_(ghToken, targetRepo) : null;
+
+  // 4. Compute exact 0% -> 100% pipeline progress
+  var pipeline = computePipelineProgress_({
+    pending: pending,
+    activeJob: activeJob,
+    runnerRun: runnerRun,
+    runnerSteps: runnerSteps,
+    pagesRun: pagesRun,
+    targetRepo: targetRepo,
+    errorIndex: errorIndex
+  });
+
+  var triggerInstalled = ScriptApp.getProjectTriggers().some(function(t) {
+    return t.getHandlerFunction() === 'pollTermuxDrops';
+  });
+  var inflightList = pending.filter(function(p) { return p.inflight; });
+
+  return jsonResponse_({
+    ok: true,
+    server_time: new Date().toISOString(),
+    owner: SP_CONFIG.GITHUB_OWNER,
+    runner_repo: SP_CONFIG.RUNNER_REPO,
+    actions_scope_missing: actionsScopeMissing,
+    pipeline: pipeline,
+    pending: pending,
+    runner_run: runnerRun,
+    runner_steps: runnerSteps,
+    pages_run: pagesRun,
+    error_index: errorIndex,
+    recent_processed: recentProcessed,
+    recent_failed: recentFailed,
+    events: readEventLog_(),
+    triggerInstalled: triggerInstalled,
+    inflightCount: inflightList.length,
+    inflight: inflightList,
+    pendingPatches: pending,
+    errorIndex: errorIndex
+  });
+}
+
+function computePipelineProgress_(ctx) {
+  var pending = ctx.pending || [];
+  var activeJob = ctx.activeJob;
+  var runnerRun = ctx.runnerRun;
+  var steps = ctx.runnerSteps || [];
+  var pagesRun = ctx.pagesRun;
+  var targetRepo = ctx.targetRepo || '';
+  var pagesUrl = targetRepo ? ('https://' + SP_CONFIG.GITHUB_OWNER + '.github.io/' + targetRepo + '/') : '';
+
+  var activePatch = (pending.length > 0 && pending[0].name)
+    ? pending[0].name
+    : (activeJob && activeJob.patch_name ? activeJob.patch_name : '');
+
+  // Case A: Runner workflow is actively queued or in_progress
+  if (runnerRun && (runnerRun.status === 'queued' || runnerRun.status === 'in_progress')) {
+    var totalSteps = Math.max(1, steps.length);
+    var completedSteps = 0;
+    var currentStep = runnerRun.status === 'queued' ? 'Queued on GitHub Actions runner...' : 'Running workflow...';
+    for (var i = 0; i < steps.length; i++) {
+      if (steps[i].status === 'completed') completedSteps++;
+      else if (steps[i].status === 'in_progress') currentStep = steps[i].name;
+    }
+    var pct = runnerRun.status === 'queued'
+      ? 22
+      : Math.min(88, 25 + Math.round((completedSteps / totalSteps) * 63));
+    return {
+      state: 'running',
+      percent: pct,
+      stage: currentStep,
+      patch_name: activePatch,
+      target_repo: targetRepo,
+      run_url: runnerRun.html_url || '',
+      pages_url: pagesUrl
+    };
+  }
+
+  // Case B: Pending patch in Drive waiting for poller or runner pickup
+  if (pending.length > 0) {
+    var isInflight = pending[0].inflight;
+    return {
+      state: 'queued',
+      percent: isInflight ? 20 : 10,
+      stage: isInflight ? 'Queued in smart-patch-runner (waiting for runner)' : 'Detected in PatchUpdates (waiting for 1-min poller)',
+      patch_name: pending[0].name,
+      target_repo: targetRepo,
+      run_url: runnerRun ? runnerRun.html_url : '',
+      pages_url: pagesUrl
+    };
+  }
+
+  // Case C: Target repo GitHub Pages deploy is actively running
+  if (pagesRun && (pagesRun.status === 'queued' || pagesRun.status === 'in_progress')) {
+    return {
+      state: 'deploying',
+      percent: pagesRun.status === 'queued' ? 92 : 96,
+      stage: 'Deploying ' + targetRepo + ' to GitHub Pages...',
+      patch_name: activePatch,
+      target_repo: targetRepo,
+      run_url: pagesRun.html_url || '',
+      pages_url: pagesUrl
+    };
+  }
+
+  // Case D: Latest runner failed
+  if (runnerRun && runnerRun.conclusion === 'failure') {
+    var failedStep = 'Workflow failed';
+    for (var j = 0; j < steps.length; j++) {
+      if (steps[j].conclusion === 'failure') {
+        failedStep = 'Failed at: ' + steps[j].name;
+        break;
+      }
+    }
+    return {
+      state: 'error',
+      percent: 100,
+      stage: failedStep,
+      patch_name: activePatch,
+      target_repo: targetRepo,
+      run_url: runnerRun.html_url || '',
+      pages_url: pagesUrl
+    };
+  }
+
+  // Case E: Clean idle / latest release live
+  var latestRepoEntry = (ctx.errorIndex && ctx.errorIndex.repos && targetRepo) ? ctx.errorIndex.repos[targetRepo] : null;
+  var livePatch = (latestRepoEntry && latestRepoEntry.patch_name) ? latestRepoEntry.patch_name : activePatch;
+  return {
+    state: 'idle',
+    percent: livePatch ? 100 : 0,
+    stage: livePatch ? ('Live: ' + targetRepo + ' (' + livePatch + ')') : 'Idle — watching PatchUpdates',
+    patch_name: livePatch,
+    target_repo: targetRepo,
+    run_url: runnerRun ? runnerRun.html_url : '',
+    pages_url: pagesUrl
+  };
+}
+
+function fetchLatestRunnerRun_(ghToken) {
+  var headers = {
+    Authorization: 'Bearer ' + ghToken,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'SmartPatchBridge-GAS'
+  };
+  var resp = UrlFetchApp.fetch(
+    'https://api.github.com/repos/' + SP_CONFIG.GITHUB_OWNER + '/' + SP_CONFIG.RUNNER_REPO + '/actions/runs?per_page=1',
+    { method: 'get', headers: headers, muteHttpExceptions: true }
+  );
+  var code = resp.getResponseCode();
+  if (code === 403 || code === 404) {
+    return { scopeMissing: true, run: null, steps: [] };
+  }
+  if (code !== 200) {
+    return { scopeMissing: false, run: null, steps: [] };
+  }
+  var data = JSON.parse(resp.getContentText());
+  var runs = data.workflow_runs || [];
+  if (!runs.length) return { scopeMissing: false, run: null, steps: [] };
+  var r = runs[0];
+  var runSummary = {
+    id: r.id,
+    name: r.display_title || r.name,
+    status: r.status,
+    conclusion: r.conclusion,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+    html_url: r.html_url
+  };
+
+  var steps = [];
+  var jobsResp = UrlFetchApp.fetch(
+    'https://api.github.com/repos/' + SP_CONFIG.GITHUB_OWNER + '/' + SP_CONFIG.RUNNER_REPO + '/actions/runs/' + r.id + '/jobs',
+    { method: 'get', headers: headers, muteHttpExceptions: true }
+  );
+  if (jobsResp.getResponseCode() === 200) {
+    var jobsData = JSON.parse(jobsResp.getContentText());
+    var jobs = jobsData.jobs || [];
+    if (jobs.length && jobs[0].steps) {
+      steps = jobs[0].steps.map(function(s) {
+        return {
+          number: s.number,
+          name: s.name,
+          status: s.status,
+          conclusion: s.conclusion,
+          started_at: s.started_at,
+          completed_at: s.completed_at
+        };
+      });
+    }
+  }
+  return { scopeMissing: false, run: runSummary, steps: steps };
+}
+
+function fetchLatestPagesRun_(ghToken, repoName) {
+  var resp = UrlFetchApp.fetch(
+    'https://api.github.com/repos/' + SP_CONFIG.GITHUB_OWNER + '/' + encodeURIComponent(repoName) + '/actions/runs?per_page=1',
+    {
+      method: 'get',
+      headers: {
+        Authorization: 'Bearer ' + ghToken,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'SmartPatchBridge-GAS'
+      },
+      muteHttpExceptions: true
+    }
+  );
+  if (resp.getResponseCode() !== 200) return null;
+  var runs = (JSON.parse(resp.getContentText()).workflow_runs || []);
+  if (!runs.length) return null;
+  var r = runs[0];
+  return {
+    id: r.id,
+    name: r.name,
+    status: r.status,
+    conclusion: r.conclusion,
+    head_sha: r.head_sha ? r.head_sha.slice(0, 7) : '',
+    updated_at: r.updated_at,
+    html_url: r.html_url
+  };
+}
+
+function listRecentSubfolderFiles_(rootFolder, subName, limit) {
+  var iter = rootFolder.getFoldersByName(subName);
+  if (!iter.hasNext()) return [];
+  var sub = iter.next();
+  var out = [];
+  var files = sub.getFiles();
+  while (files.hasNext()) {
+    var f = files.next();
+    out.push({
+      name: f.getName(),
+      size: f.getSize(),
+      updated_at: f.getLastUpdated().toISOString(),
+      url: f.getUrl()
     });
-  } catch (err) {
-    return jsonResponse_({
-      ok: false,
-      error: err && err.message ? err.message : String(err)
+  }
+  out.sort(function(a, b) { return a.updated_at < b.updated_at ? 1 : -1; });
+  return out.slice(0, limit || 6);
+}
+
+function appendEventLog_(tag, message) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var list = readEventLog_();
+    list.push({
+      ts: new Date().toISOString(),
+      tag: tag,
+      msg: String(message || '').slice(0, 240)
     });
+    if (list.length > 40) list = list.slice(list.length - 40);
+    props.setProperty('TPH_EVENT_LOG', JSON.stringify(list));
+  } catch (e) {}
+}
+
+function readEventLog_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty('TPH_EVENT_LOG');
+    return raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    return [];
   }
 }
 
@@ -272,29 +537,17 @@ function handleSmartPatchWebhook_(payload) {
       run_url: payload.run_url || '',
       reset_retries: true
     });
+    appendEventLog_('WEBHOOK', 'SUCCESS: ' + payload.repo + ' (' + payload.patch_name + ') archived to Processed.');
     if (SP_CONFIG.ENABLE_TELEGRAM) {
       sendTelegramPing_(
         'LIVE: ' + payload.repo + ' (' + payload.patch_name + ')\n' + (payload.run_url || '')
       );
     }
-    if (typeof generateProjectStatusReport === 'function') {
-      try {
-        generateProjectStatusReport();
-      } catch (reportErr) {
-        console.warn('Status report refresh failed after SmartPatch SUCCESS: ' + reportErr.message);
-      }
-    }
     return jsonResponse_({ ok: true, handled: 'SUCCESS' });
   }
 
+  appendEventLog_('ERROR', 'FAILED: ' + (payload.repo || 'unknown') + ' (' + (payload.error_code || 'ERROR') + ')');
   recordAndNotifyFailure_(payload);
-  if (typeof generateProjectStatusReport === 'function') {
-    try {
-      generateProjectStatusReport();
-    } catch (reportErr) {
-      console.warn('Status report refresh failed after SmartPatch FAILED: ' + reportErr.message);
-    }
-  }
   return jsonResponse_({ ok: true, handled: 'FAILED' });
 }
 
@@ -346,9 +599,6 @@ function recordAndNotifyFailure_(payload) {
   }
 }
 
-/**
- * Parses "<slug>-v<version>.patch" or "<slug>.patch".
- */
 function parsePatchFilename_(filename) {
   var base = filename.replace(/\.patch$/i, '');
   var m = base.match(/^(.+?)-(v?\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)$/i);
@@ -358,13 +608,8 @@ function parsePatchFilename_(filename) {
   return { slug: base, version: 'unversioned' };
 }
 
-/**
- * Auto-discovers matching GitHub repo under GITHUB_OWNER (cached for 10 min).
- */
 function resolveTargetRepo_(slug, ghToken) {
   var normSlug = normalizeSlug_(slug);
-
-  // Check explicit alias overrides first
   for (var alias in SP_CONFIG.REPO_ALIASES) {
     if (normalizeSlug_(alias) === normSlug) {
       return SP_CONFIG.REPO_ALIASES[alias];
@@ -378,7 +623,7 @@ function resolveTargetRepo_(slug, ghToken) {
   if (cached) {
     repoNames = JSON.parse(cached);
   } else {
-    var resp = fetchWithRetry_(
+    var resp = UrlFetchApp.fetch(
       'https://api.github.com/user/repos?per_page=100&affiliation=owner&sort=updated',
       {
         method: 'get',
@@ -418,20 +663,19 @@ function commitFileToGitHub_(ghToken, owner, repo, path, contentText, message) {
     'User-Agent': 'SmartPatchBridge-GAS'
   };
 
-  // Check if file already exists to grab its SHA
   var sha = null;
-  var existing = fetchWithRetry_(url, { method: 'get', headers: headers, muteHttpExceptions: true });
+  var existing = UrlFetchApp.fetch(url, { method: 'get', headers: headers, muteHttpExceptions: true });
   if (existing.getResponseCode() === 200) {
     sha = JSON.parse(existing.getContentText()).sha;
   }
 
   var payload = {
     message: message,
-    content: Utilities.base64Encode(Utilities.newBlob(contentText, 'text/plain', 'patch').getBytes())
+    content: Utilities.base64Encode(Utilities.newBlob(contentText, 'text/plain', 'file').getBytes())
   };
   if (sha) payload.sha = sha;
 
-  var putResp = fetchWithRetry_(url, {
+  var putResp = UrlFetchApp.fetch(url, {
     method: 'put',
     contentType: 'application/json',
     headers: headers,
@@ -444,89 +688,46 @@ function commitFileToGitHub_(ghToken, owner, repo, path, contentText, message) {
   }
 }
 
-function fetchWithRetry_(url, options, maxAttempts) {
-  var attempts = maxAttempts || 3;
-  var lastErr = null;
-  for (var attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      var resp = UrlFetchApp.fetch(url, options);
-      var code = resp.getResponseCode();
-      if (code === 429) {
-        var headers = resp.getHeaders() || {};
-        var retryAfter = Number(headers['Retry-After'] || headers['retry-after']) || (attempt * 2);
-        console.warn('Rate limited (' + url + '). Retrying in ' + retryAfter + 's...');
-        Utilities.sleep(retryAfter * 1000);
-        continue;
-      }
-      if (code >= 500 && attempt < attempts) {
-        console.warn('Server error ' + code + ' (' + url + '). Attempt ' + attempt + ' retrying...');
-        Utilities.sleep(Math.pow(2, attempt) * 1000);
-        continue;
-      }
-      return resp;
-    } catch (e) {
-      lastErr = e;
-      if (attempt < attempts) {
-        console.warn('Fetch error (' + url + ') attempt ' + attempt + ': ' + e.message);
-        Utilities.sleep(Math.pow(2, attempt) * 1000);
-      }
-    }
-  }
-  throw lastErr || new Error('UrlFetchApp failed after ' + attempts + ' attempts: ' + url);
-}
-
 function updateErrorIndex_(repo, update) {
-  var lock = LockService.getScriptLock();
-  var acquired = !lock.hasLock();
-  if (acquired) lock.waitLock(10000);
-  try {
-    var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
-    var indexFile = null;
-    if (typeof getNewestFileByName_ === 'function') {
-      indexFile = getNewestFileByName_(folder, 'patch-error-index.json');
-    } else {
-      var iter = folder.getFilesByName('patch-error-index.json');
-      if (iter.hasNext()) indexFile = iter.next();
+  var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
+  var iter = folder.getFilesByName('patch-error-index.json');
+  var indexFile = iter.hasNext() ? iter.next() : null;
+  var data = { updated_at: '', repos: {} };
+
+  if (indexFile) {
+    try {
+      data = JSON.parse(indexFile.getBlob().getDataAsString('UTF-8'));
+      if (!data.repos) data.repos = {};
+    } catch (e) {
+      data = { updated_at: '', repos: {} };
     }
-    var data = { updated_at: '', repos: {} };
-
-    if (indexFile) {
-      try {
-        data = JSON.parse(indexFile.getBlob().getDataAsString('UTF-8'));
-        if (!data.repos) data.repos = {};
-      } catch (e) {
-        data = { updated_at: '', repos: {} };
-      }
-    }
-
-    var prev = data.repos[repo] || { auto_fix_retries: 0 };
-    var retries = update.reset_retries ? 0 : (prev.auto_fix_retries || 0) + 1;
-
-    var entry = {
-      status: update.status,
-      patch_name: update.patch_name || prev.patch_name || '',
-      version: update.version || prev.version || '',
-      error_code: update.error_code || '',
-      auto_fix_retries: retries,
-      circuit_breaker_tripped: retries > SP_CONFIG.MAX_AUTO_FIX_RETRIES,
-      run_url: update.run_url || '',
-      log_tail: update.log_tail || '',
-      updated_at: new Date().toISOString()
-    };
-
-    data.updated_at = entry.updated_at;
-    data.repos[repo] = entry;
-
-    var jsonStr = JSON.stringify(data, null, 2);
-    if (indexFile) {
-      indexFile.setContent(jsonStr);
-    } else {
-      folder.createFile('patch-error-index.json', jsonStr, MimeType.PLAIN_TEXT);
-    }
-    return entry;
-  } finally {
-    if (acquired) lock.releaseLock();
   }
+
+  var prev = data.repos[repo] || { auto_fix_retries: 0 };
+  var retries = update.reset_retries ? 0 : (prev.auto_fix_retries || 0) + 1;
+
+  var entry = {
+    status: update.status,
+    patch_name: update.patch_name || prev.patch_name || '',
+    version: update.version || prev.version || '',
+    error_code: update.error_code || '',
+    auto_fix_retries: retries,
+    circuit_breaker_tripped: retries > SP_CONFIG.MAX_AUTO_FIX_RETRIES,
+    run_url: update.run_url || '',
+    log_tail: update.log_tail || '',
+    updated_at: new Date().toISOString()
+  };
+
+  data.updated_at = entry.updated_at;
+  data.repos[repo] = entry;
+
+  var jsonStr = JSON.stringify(data, null, 2);
+  if (indexFile) {
+    indexFile.setContent(jsonStr);
+  } else {
+    folder.createFile('patch-error-index.json', jsonStr, MimeType.PLAIN_TEXT);
+  }
+  return entry;
 }
 
 function moveDriveFileToSubfolder_(fileId, subfolderName) {
@@ -546,20 +747,15 @@ function sendTelegramPing_(text) {
   var botToken = props.getProperty('TELEGRAM_BOT_TOKEN');
   var chatId = props.getProperty('TELEGRAM_CHAT_ID');
   if (!botToken || !chatId) return;
-  try {
-    UrlFetchApp.fetch('https://api.telegram.org/bot' + botToken + '/sendMessage', {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify({ chat_id: chatId, text: text }),
-      muteHttpExceptions: true
-    });
-  } catch (e) {
-    console.warn('Telegram ping failed: ' + e.message);
-  }
+  UrlFetchApp.fetch('https://api.telegram.org/bot' + botToken + '/sendMessage', {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ chat_id: chatId, text: text }),
+    muteHttpExceptions: true
+  });
 }
 
 function jsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
 }
-

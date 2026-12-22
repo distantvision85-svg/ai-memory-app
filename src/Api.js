@@ -6,6 +6,15 @@ function doPost(e) {
     const cfg = getConfig();
     const providedToken = String((body && body.token) || params.token || '').trim();
 
+    const resolvedPostAction = String((body && body.action) || queryAction || '').trim().toLowerCase();
+    if (resolvedPostAction === 'tph_report' || resolvedPostAction === 'tph_webhook') {
+      body.token = providedToken;
+      return handleSmartPatchWebhook_(body);
+    }
+    if (resolvedPostAction === 'tph_poll_now') {
+      return handleSmartPatchPollNow_(providedToken);
+    }
+
     if (queryAction && !body.action) {
       if (!cfg.apiToken || providedToken !== cfg.apiToken) {
         return jsonOut({ ok: false, error: 'Unauthorized: invalid token.' });

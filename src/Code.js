@@ -213,10 +213,18 @@ function doGet(e) {
       return jsonOut(getPendingJobs_(limit), pretty);
     }
 
+    if (action === 'tph_status') {
+      return handleSmartPatchStatus_(providedToken);
+    }
+
+    if (action === 'tph_poll_now') {
+      return handleSmartPatchPollNow_(providedToken);
+    }
+
     return jsonError_(
       400,
       'UNKNOWN_ACTION',
-      'Unknown GET action: ' + action + '. Supported actions: ui, status, statusReport, geminiContext, scrape, getDb, getIndex, getContours, getModelBundle, resolveModelComponents, getDelta, getPendingJobs.',
+      'Unknown GET action: ' + action + '. Supported actions: ui, status, statusReport, geminiContext, scrape, getDb, getIndex, getContours, getModelBundle, resolveModelComponents, getDelta, getPendingJobs, tph_status, tph_poll_now.',
       { action: action },
       pretty
     );
