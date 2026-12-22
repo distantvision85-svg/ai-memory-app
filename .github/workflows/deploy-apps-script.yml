@@ -19,6 +19,14 @@ jobs:
             node --check "$f"
           done
           node -e "JSON.parse(require('fs').readFileSync('src/appsscript.json', 'utf8'))"
+      - name: Guard required SmartPatchBridge routes
+        run: |
+          grep -q "tph_status" src/Code.js || { echo "Missing tph_status in src/Code.js"; exit 1; }
+          grep -q "tph_poll_now" src/Code.js || { echo "Missing tph_poll_now in src/Code.js"; exit 1; }
+          grep -q "tph_report" src/Api.js || { echo "Missing tph_report in src/Api.js"; exit 1; }
+          grep -q "tph_webhook" src/Api.js || { echo "Missing tph_webhook in src/Api.js"; exit 1; }
+          test -s src/SmartPatchBridge.js || { echo "Missing src/SmartPatchBridge.js"; exit 1; }
+          echo "All SmartPatchBridge routes verified."
       - name: Install clasp
         run: npm install -g @google/clasp
       - name: Restore clasp credentials
@@ -44,3 +52,18 @@ jobs:
             -H "Content-Type: application/json" \
             -d "{\"token\":\"${WEBHOOK_TOKEN}\",\"sha\":\"${GITHUB_SHA}\"}" \
             "$WEBHOOK_URL" || echo "::warning::Drive mirror webhook failed"
+      - name: Smoke-test live tph_status endpoint
+        env:
+          WEBHOOK_URL: ${{ secrets.MIRROR_WEBHOOK_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.MIRROR_WEBHOOK_TOKEN }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ] || [ -z "$WEBHOOK_TOKEN" ]; then
+            echo "Webhook secrets not set; skipping smoke test."
+            exit 0
+          fi
+          RESP=$(curl -sfL "${WEBHOOK_URL}?action=tph_status&token=${WEBHOOK_TOKEN}")
+          node -e "
+            const d = JSON.parse(process.argv[1]);
+            if (!d.ok) throw new Error('tph_status returned ok!=true');
+            console.log('Smoke test OK | pending:', (d.pending || []).length, '| actions_scope_missing:', !!d.actions_scope_missing);
+          " "$RESP"
