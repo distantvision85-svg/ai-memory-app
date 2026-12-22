@@ -70,10 +70,10 @@ function runHygieneSweep() {
   const staleProcessing = [];
   const leftoverTests = [];
 
-  // 1. Scan Memory Processing System recursively (up to 3 levels), excluding history/
+  // 1. Scan Memory Processing System recursively (up to 3 levels), excluding history/ and Skills & Guides/
   if (cfg.processingFolderId) {
     const procFiles = [];
-    collectFilesRecursively(DriveApp.getFolderById(cfg.processingFolderId), '', 0, 3, procFiles, ['history']);
+    collectFilesRecursively(DriveApp.getFolderById(cfg.processingFolderId), '', 0, 3, procFiles, ['history', 'Skills & Guides']);
     procFiles.forEach(function(entry) {
       const f = entry.file;
       const name = f.getName();
@@ -88,10 +88,10 @@ function runHygieneSweep() {
     });
   }
 
-  // 2. Scan Memory Database recursively (up to 3 levels), excluding Archive/
+  // 2. Scan Memory Database recursively (up to 3 levels), excluding Archive/ and app asset folders
   if (cfg.databaseFolderId) {
     const dbFiles = [];
-    collectFilesRecursively(DriveApp.getFolderById(cfg.databaseFolderId), '', 0, 3, dbFiles, ['Archive']);
+    collectFilesRecursively(DriveApp.getFolderById(cfg.databaseFolderId), '', 0, 3, dbFiles, ['Archive', 'gun-smith-studio', 'gun-smith-studio-refs']);
     dbFiles.forEach(function(entry) {
       const f = entry.file;
       const name = f.getName();
