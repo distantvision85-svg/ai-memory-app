@@ -37,6 +37,7 @@ function getConfig() {
     allowedMediaDomains: allowedMediaDomains,
     processingFolderId: props.getProperty('PROCESSING_FOLDER_ID'),
     databaseFolderId: props.getProperty('DATABASE_FOLDER_ID'),
+    repoMirrorsFolderId: props.getProperty('REPO_MIRRORS_FOLDER_ID') || '1q0aEoPebcbN07uWDewPY1VhhFZkjqF1k',
     geminiApiKey: props.getProperty('GEMINI_API_KEY'),
     groqApiKey: props.getProperty('GROQ_API_KEY') || '',
     groqModel: props.getProperty('GROQ_MODEL') || 'llama-3.3-70b-versatile',

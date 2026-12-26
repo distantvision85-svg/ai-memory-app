@@ -935,7 +935,12 @@ function apiFetchMedia(url, asBase64) {
 
 function resolveTargetFolder(folderKey, appId, createIfMissing) {
   const cfg = getConfig();
-  const targetId = folderKey === 'database' ? cfg.databaseFolderId : cfg.processingFolderId;
+  let targetId = cfg.processingFolderId;
+  if (folderKey === 'database') {
+    targetId = cfg.databaseFolderId;
+  } else if (folderKey === 'repoMirrors') {
+    targetId = cfg.repoMirrorsFolderId;
+  }
   if (!targetId) {
     throw new Error('Folder ID not configured in Script Properties for: ' + (folderKey || 'processing'));
   }
