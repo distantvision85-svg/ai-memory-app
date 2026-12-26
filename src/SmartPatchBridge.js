@@ -3,7 +3,7 @@
  * Drop this file into your existing "AI Memory App" Google Apps Script project.
  *
  * Replaces BOTH rclone and Termux for all GitHub-hosted apps under distantvision85-svg:
- *   1. pollTermuxDrops() runs every 1 minute, finds new *.patch files in PatchUpdates,
+ *   1. pollPatchDrops() runs every 1 minute, finds new *.patch files in PatchUpdates,
  *      auto-resolves the target GitHub repo, commits the patch + a JSON job manifest
  *      to `smart-patch-runner/incoming/`, which automatically triggers GitHub Actions
  *      via `on: push` (no workflow_dispatch PAT scope required).
@@ -59,22 +59,23 @@ const SP_CONFIG = {
  */
 function installSmartPatchTrigger() {
   ScriptApp.getProjectTriggers().forEach(function(t) {
-    if (t.getHandlerFunction() === 'pollTermuxDrops') {
+    var fn = t.getHandlerFunction();
+    if (fn === 'pollPatchDrops' || fn === 'pollTermuxDrops') {
       ScriptApp.deleteTrigger(t);
     }
   });
-  ScriptApp.newTrigger('pollTermuxDrops')
+  ScriptApp.newTrigger('pollPatchDrops')
     .timeBased()
     .everyMinutes(1)
     .create();
-  appendEventLog_('BRIDGE', 'Installed 1-minute pollTermuxDrops trigger.');
-  Logger.log('Installed 1-minute pollTermuxDrops trigger.');
+  appendEventLog_('BRIDGE', 'Installed 1-minute pollPatchDrops trigger.');
+  Logger.log('Installed 1-minute pollPatchDrops trigger.');
 }
 
 /**
  * Polls PatchUpdates every 1 minute and queues new *.patch files to GitHub Actions via push.
  */
-function pollTermuxDrops() {
+function pollPatchDrops() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;
 
@@ -172,6 +173,14 @@ function pollTermuxDrops() {
 /**
  * Manual trigger endpoint for Patch Handler Dashboard ("Poll Drive Now").
  */
+/**
+ * Legacy alias preserved so any existing 1-minute trigger keeps working until
+ * installSmartPatchTrigger() is re-run to switch the trigger to pollPatchDrops.
+ */
+function pollTermuxDrops() {
+  return pollPatchDrops();
+}
+
 function handleSmartPatchPollNow_(token) {
   var props = PropertiesService.getScriptProperties();
   var expectedToken = props.getProperty('APP_API_TOKEN');
@@ -179,7 +188,7 @@ function handleSmartPatchPollNow_(token) {
     return jsonResponse_({ ok: false, error: 'Unauthorized' });
   }
   appendEventLog_('BRIDGE', 'Manual Drive poll triggered from dashboard.');
-  pollTermuxDrops();
+  pollPatchDrops();
   return handleSmartPatchStatus_(token);
 }
 
@@ -274,7 +283,8 @@ function handleSmartPatchStatus_(token) {
   });
 
   var triggerInstalled = ScriptApp.getProjectTriggers().some(function(t) {
-    return t.getHandlerFunction() === 'pollTermuxDrops';
+    var fn = t.getHandlerFunction();
+    return fn === 'pollPatchDrops' || fn === 'pollTermuxDrops';
   });
   var inflightList = pending.filter(function(p) { return p.inflight; });
 
