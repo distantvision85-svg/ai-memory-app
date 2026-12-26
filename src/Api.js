@@ -204,7 +204,7 @@ function dispatchAction(body) {
  * @returns {Object} Dispatch result and manifest update summary.
  */
 function dispatchCloudRunJobs(limit, jobType, endpointOverride, customPayload) {
-  const DEFAULT_CLOUD_RUN_JOBS_URL = '[link removed]';
+  const DEFAULT_CLOUD_RUN_JOBS_URL = 'https://apps-backend-659234514529.us-west1.run.app/api/jobs/submit';
   const SUPPORTED_JOB_TYPES = ['compile_cad', 'validate_global', 'propagate_footprint'];
 
   const requestedType = String(jobType || 'auto').trim();

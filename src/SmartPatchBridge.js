@@ -42,7 +42,15 @@ const SP_CONFIG = {
     'app-factory': 'App-Factory',
     'apps-backend': 'apps-backend',
     'ai-memory-app': 'ai-memory-app',
-    'patch-handler': 'patch-handler'
+    'patch-handler': 'patch-handler',
+    'retro-amp': 'Retro-Amp',
+    'gun-smith-studio': 'gun-smith-studio',
+    'aegis-paws': 'Aegis-Paws',
+    'bead-wizard': 'Bead-Wizard',
+    'bc-agate-explorer': 'BC-Agate-Explorer',
+    'distant-vision-global': 'Distant-Vision-Global',
+    'multiaxis-cam': 'MultiAxis-Cam',
+    'rockid-pro': 'RockID-Pro'
   }
 };
 
@@ -72,6 +80,7 @@ function pollTermuxDrops() {
 
   try {
     var props = PropertiesService.getScriptProperties();
+    pruneStaleInflightKeys_(props, 24 * 60 * 60 * 1000);
     var ghToken = props.getProperty('GITHUB_SYNC_TOKEN');
     if (!ghToken) throw new Error('Missing GITHUB_SYNC_TOKEN in Script Properties');
 
@@ -622,9 +631,21 @@ function recordAndNotifyFailure_(payload) {
   }
 }
 
+function pruneStaleInflightKeys_(props, maxAgeMs) {
+  var all = props.getProperties();
+  var now = Date.now();
+  for (var key in all) {
+    if (key.indexOf('TPH_INFLIGHT_') !== 0) continue;
+    var ts = Number(all[key]);
+    if (!ts || isNaN(ts) || (now - ts) > maxAgeMs) {
+      props.deleteProperty(key);
+    }
+  }
+}
+
 function parsePatchFilename_(filename) {
   var base = filename.replace(/\.patch$/i, '');
-  var m = base.match(/^(.+?)-(v?\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?)$/i);
+  var m = base.match(/^(.+?)-(v?\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.-]+)?)$/i);
   if (m) {
     return { slug: m[1], version: m[2] };
   }
