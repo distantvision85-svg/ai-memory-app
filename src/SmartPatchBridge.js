@@ -49,7 +49,7 @@ const SP_CONFIG = {
     'app-factory': 'App-Factory',
     'apps-backend': 'apps-backend',
     'ai-memory-app': 'ai-memory-app',
-    'patch-handler': 'patch-handler',
+    'smart-patch-runner': 'smart-patch-runner',
     'retro-amp': 'Retro-Amp',
     'gun-smith-studio': 'gun-smith-studio',
     'aegis-paws': 'Aegis-Paws',
