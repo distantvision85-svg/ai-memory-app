@@ -235,11 +235,12 @@ function rebuildEmbeddings() {
   let newlyEmbedded = 0;
   let stoppedEarly = false;
   let billingDepleted = false;
-  let billingError = '';
+  let rateLimited = false;
+  let stopError = '';
   const BATCH_SIZE = 32;
 
   for (let start = 0; start < pendingIndices.length; start += BATCH_SIZE) {
-    if (billingDepleted || Date.now() - startMs > MAX_EXECUTION_MS) {
+    if (billingDepleted || rateLimited || Date.now() - startMs > MAX_EXECUTION_MS) {
       stoppedEarly = true;
       break;
     }
@@ -259,7 +260,13 @@ function rebuildEmbeddings() {
     } catch (embErr) {
       if (embErr.isBillingDepleted || /HTTP 402|prepayment credits are depleted/i.test(embErr.message)) {
         billingDepleted = true;
-        billingError = embErr.message;
+        stopError = embErr.message;
+        stoppedEarly = true;
+        break;
+      }
+      if (embErr.isRateLimited || /HTTP 429|rate.?limit/i.test(embErr.message)) {
+        rateLimited = true;
+        stopError = embErr.message;
         stoppedEarly = true;
         break;
       }
@@ -281,7 +288,7 @@ function rebuildEmbeddings() {
   apiSaveFile('embeddings.json', payload, 'processing');
 
   return {
-    ok: !billingDepleted,
+    ok: !billingDepleted && !rateLimited,
     provider: activeProvider,
     engine: cachedEngine,
     model: cachedModel,
@@ -290,7 +297,8 @@ function rebuildEmbeddings() {
     reusedCachedVectors: items.length - newlyEmbedded,
     stoppedEarly: stoppedEarly,
     billingDepleted: billingDepleted,
-    error: billingDepleted ? billingError : undefined
+    rateLimited: rateLimited,
+    error: (billingDepleted || rateLimited) ? stopError : undefined
   };
 }
 
@@ -299,7 +307,9 @@ function buildTopicPackages(maxUpdates) {
   const cfg = getConfig();
   if (!cfg.sheetId) throw new Error('CONTROL_HUB_SHEET_ID is missing in Script Properties.');
   if (!cfg.processingFolderId) throw new Error('PROCESSING_FOLDER_ID is missing in Script Properties.');
-  if (!cfg.geminiApiKey) throw new Error('GEMINI_API_KEY is missing in Script Properties.');
+  if (!cfg.geminiApiKey && !cfg.groqApiKey && !cfg.openRouterApiKey) {
+    throw new Error('At least one LLM key (GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY) is required in Script Properties.');
+  }
 
   const ss = SpreadsheetApp.openById(cfg.sheetId);
   const sheet = ss.getSheetByName('Memory Index');
@@ -313,6 +323,8 @@ function buildTopicPackages(maxUpdates) {
   const headers = values[0];
   const rows = values.slice(1).filter(function(r) { return r.some(function(c) { return c.trim() !== ''; }); });
   const updateCap = typeof maxUpdates === 'number' && maxUpdates > 0 ? maxUpdates : 15;
+  let billingDepleted = false;
+  let billingError = '';
 
   let existingByKey = {};
   try {
@@ -355,7 +367,7 @@ function buildTopicPackages(maxUpdates) {
       return;
     }
 
-    if (updatedCount >= updateCap || (Date.now() - startMs) > MAX_EXECUTION_MS) {
+    if (billingDepleted || updatedCount >= updateCap || (Date.now() - startMs) > MAX_EXECUTION_MS) {
       if (prev) packages.push(prev);
       remainingOutdated++;
       return;
@@ -370,6 +382,19 @@ function buildTopicPackages(maxUpdates) {
       lastUpdated: lastUpdated,
       sourceExcerpt: sourceText.slice(0, 14000)
     });
+
+    if (extracted && extracted._billingDepleted) {
+      billingDepleted = true;
+      billingError = extracted._error || 'LLM billing depleted.';
+      if (prev) packages.push(prev);
+      remainingOutdated++;
+      return;
+    }
+
+    if (extracted) {
+      delete extracted._billingDepleted;
+      delete extracted._error;
+    }
 
     packages.push(Object.assign({
       topicKey: topicKey,
@@ -394,11 +419,13 @@ function buildTopicPackages(maxUpdates) {
   apiSaveFile('topic_packages.json', output, 'processing');
 
   return {
-    ok: true,
+    ok: !billingDepleted,
     totalTopics: packages.length,
     updatedCount: updatedCount,
     skippedUnchanged: skippedUnchanged,
-    remainingOutdated: remainingOutdated
+    remainingOutdated: remainingOutdated,
+    billingDepleted: billingDepleted,
+    error: billingDepleted ? billingError : undefined
   };
 }
 
@@ -694,7 +721,9 @@ function extractTopicPackageWithGemini(meta) {
       summary: meta.scope || meta.title,
       keyFactsAndSpecs: [],
       linkedDocs: meta.linkedDocs ? meta.linkedDocs.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : [],
-      openGapsOrConflicts: ['Extraction fallback: ' + gen.error]
+      openGapsOrConflicts: ['Extraction fallback: ' + gen.error],
+      _billingDepleted: Boolean(gen.billingDepleted),
+      _error: gen.error || ''
     };
   }
 

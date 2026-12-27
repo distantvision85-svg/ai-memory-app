@@ -1369,34 +1369,41 @@ function getBatchTextEmbeddings(texts) {
     return { embeddings: [], engine: 'none', model: 'none' };
   }
   const cfg = getConfig();
+  const canFallbackToGemini = Boolean(cfg.allowGeminiEmbedFallback && cfg.geminiApiKey);
   if (cfg.appsBackendUrl && cfg.embeddingProvider !== 'gemini') {
-    const resp = UrlFetchApp.fetch(cfg.appsBackendUrl + '/api/retrieval/embed', {
-      method: 'post',
-      contentType: 'application/json',
-      headers: getAppsBackendHeaders_(cfg),
-      muteHttpExceptions: true,
-      payload: JSON.stringify({
-        texts: texts.map(function(t) { return String(t || '').slice(0, 8000); })
-      })
-    });
-    const code = resp.getResponseCode();
-    const raw = resp.getContentText() || '';
-    if (code >= 200 && code < 300) {
-      const data = JSON.parse(raw);
-      if (data && data.ok && Array.isArray(data.embeddings) && data.embeddings.length === texts.length) {
-        return {
-          embeddings: data.embeddings,
-          engine: data.engine || 'apps-backend',
-          model: data.model || 'apps-backend'
-        };
+    let backendErr = null;
+    try {
+      const resp = UrlFetchApp.fetch(cfg.appsBackendUrl + '/api/retrieval/embed', {
+        method: 'post',
+        contentType: 'application/json',
+        headers: getAppsBackendHeaders_(cfg),
+        muteHttpExceptions: true,
+        payload: JSON.stringify({
+          texts: texts.map(function(t) { return String(t || '').slice(0, 8000); })
+        })
+      });
+      const code = resp.getResponseCode();
+      const raw = resp.getContentText() || '';
+      if (code >= 200 && code < 300) {
+        const data = JSON.parse(raw);
+        if (data && data.ok && Array.isArray(data.embeddings) && data.embeddings.length === texts.length) {
+          return {
+            embeddings: data.embeddings,
+            engine: data.engine || 'apps-backend',
+            model: data.model || 'apps-backend'
+          };
+        }
       }
+      backendErr = new Error('apps-backend /api/retrieval/embed HTTP ' + code + ': ' + raw.slice(0, 160));
+    } catch (err) {
+      backendErr = err;
     }
-    if (!cfg.geminiApiKey) {
-      throw new Error('apps-backend /api/retrieval/embed HTTP ' + code + ': ' + raw.slice(0, 160));
+    if (!canFallbackToGemini) {
+      throw backendErr;
     }
   }
 
-  // Fallback to per-text Gemini embeddings when EMBEDDING_PROVIDER=gemini or backend fails
+  // Per-text Gemini embeddings only when EMBEDDING_PROVIDER=gemini or ALLOW_GEMINI_EMBED_FALLBACK=true
   const vectors = texts.map(function(t) {
     const v = getGeminiTextEmbedding_(t);
     Utilities.sleep(120);
@@ -1407,7 +1414,9 @@ function getBatchTextEmbeddings(texts) {
 
 function getTextEmbedding(text) {
   const cfg = getConfig();
+  const canFallbackToGemini = Boolean(cfg.allowGeminiEmbedFallback && cfg.geminiApiKey);
   if (cfg.appsBackendUrl && cfg.embeddingProvider !== 'gemini') {
+    let backendErr = null;
     try {
       const resp = UrlFetchApp.fetch(cfg.appsBackendUrl + '/api/retrieval/embed', {
         method: 'post',
@@ -1424,11 +1433,12 @@ function getTextEmbedding(text) {
           return data.embedding;
         }
       }
-      if (!cfg.geminiApiKey) {
-        throw new Error('apps-backend /api/retrieval/embed HTTP ' + code + ': ' + raw.slice(0, 160));
-      }
+      backendErr = new Error('apps-backend /api/retrieval/embed HTTP ' + code + ': ' + raw.slice(0, 160));
     } catch (err) {
-      if (!cfg.geminiApiKey) throw err;
+      backendErr = err;
+    }
+    if (!canFallbackToGemini) {
+      throw backendErr;
     }
   }
   return getGeminiTextEmbedding_(text);
@@ -1445,26 +1455,15 @@ function getGeminiTextEmbedding_(text) {
     cooldownErr.isBillingDepleted = true;
     throw cooldownErr;
   }
+  if (cache.get('gemini_embed_http_429')) {
+    const rateCooldownErr = new Error('HTTP 429 rate-limit cooldown active for Gemini embeddings.');
+    rateCooldownErr.isRateLimited = true;
+    throw rateCooldownErr;
+  }
 
   const keyParam = encodeURIComponent(cfg.geminiApiKey);
   const candidates = ['models/gemini-embedding-001'];
-
-  // Auto-discover any active embedContent models via ListModels
-  try {
-    const listResp = UrlFetchApp.fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models?key=' + keyParam,
-      { method: 'get', muteHttpExceptions: true }
-    );
-    if (listResp.getResponseCode() === 200) {
-      const listData = JSON.parse(listResp.getContentText());
-      (listData.models || []).forEach(function(m) {
-        const methods = m.supportedGenerationMethods || [];
-        if (methods.indexOf('embedContent') !== -1 && m.name && candidates.indexOf(m.name) === -1) {
-          candidates.push(m.name);
-        }
-      });
-    }
-  } catch (e) {}
+  let discoveredModels = false;
 
   const errs = [];
   for (let i = 0; i < candidates.length; i++) {
@@ -1494,6 +1493,30 @@ function getGeminiTextEmbedding_(text) {
       const billingErr = new Error(fullModel + ' HTTP 402: ' + raw.slice(0, 140));
       billingErr.isBillingDepleted = true;
       throw billingErr;
+    }
+    if (code === 429) {
+      try { cache.put('gemini_embed_http_429', '1', 120); } catch (e) {}
+      const rateErr = new Error(fullModel + ' HTTP 429: ' + raw.slice(0, 140));
+      rateErr.isRateLimited = true;
+      throw rateErr;
+    }
+    if (code === 404 && !discoveredModels) {
+      discoveredModels = true;
+      try {
+        const listResp = UrlFetchApp.fetch(
+          'https://generativelanguage.googleapis.com/v1beta/models?key=' + keyParam,
+          { method: 'get', muteHttpExceptions: true }
+        );
+        if (listResp.getResponseCode() === 200) {
+          const listData = JSON.parse(listResp.getContentText());
+          (listData.models || []).forEach(function(m) {
+            const methods = m.supportedGenerationMethods || [];
+            if (methods.indexOf('embedContent') !== -1 && m.name && candidates.indexOf(m.name) === -1) {
+              candidates.push(m.name);
+            }
+          });
+        }
+      } catch (e) {}
     }
     errs.push(fullModel + ' HTTP ' + code + ': ' + raw.slice(0, 140));
   }

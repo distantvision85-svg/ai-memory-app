@@ -27,6 +27,11 @@
 
 const GEMINI_CLIENT_COOLDOWN_KEY = 'gemini_gen_http_402';
 const GEMINI_CLIENT_COOLDOWN_SEC = 21600; // 6 hours
+const GEMINI_MODEL_429_COOLDOWN_SEC = 60; // 60s per-model rate-limit cooldown
+
+function getModel429CooldownKey_(modelName) {
+  return 'gemini_429_' + String(modelName || '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64);
+}
 
 function selectCostAwareGeminiModels_(cfgModels, opts) {
   if (opts && opts.model) return [String(opts.model).replace(/^models\//, '').trim()];
@@ -90,6 +95,10 @@ function callGeminiGenerate(prompt, opts) {
       for (let i = 0; i < models.length; i++) {
         const modelName = models[i];
         if (!modelName) continue;
+        if (cache.get(getModel429CooldownKey_(modelName))) {
+          errs.push(modelName + ' skipped (HTTP 429 cooldown)');
+          continue;
+        }
         const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
           encodeURIComponent(modelName) + ':generateContent?key=' + keyParam;
 
@@ -122,6 +131,7 @@ function callGeminiGenerate(prompt, opts) {
           }
 
           if (code === 429) {
+            try { cache.put(getModel429CooldownKey_(modelName), '1', GEMINI_MODEL_429_COOLDOWN_SEC); } catch (e) {}
             errs.push(modelName + ' HTTP 429 (rate-limited)');
             continue; // Try next model, then free-tier providers below
           }
@@ -259,9 +269,15 @@ function analyzeImageWithGemini(prompt, imageBase64, mimeType, expectJson, maxOu
 
   const keyParam = encodeURIComponent(cfg.geminiApiKey);
   const errs = [];
+  let sawRateLimit = false;
   for (let i = 0; i < models.length; i++) {
     const modelName = models[i];
     if (!modelName) continue;
+    if (cache.get(getModel429CooldownKey_(modelName))) {
+      sawRateLimit = true;
+      errs.push(modelName + ' skipped (HTTP 429 cooldown)');
+      continue;
+    }
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
       encodeURIComponent(modelName) + ':generateContent?key=' + keyParam;
     try {
@@ -294,12 +310,18 @@ function analyzeImageWithGemini(prompt, imageBase64, mimeType, expectJson, maxOu
         try { cache.put(GEMINI_CLIENT_COOLDOWN_KEY, '1', GEMINI_CLIENT_COOLDOWN_SEC); } catch (e) {}
         return { ok: false, billingDepleted: true, error: modelName + ' HTTP 402: ' + raw.slice(0, 140) };
       }
+      if (code === 429) {
+        sawRateLimit = true;
+        try { cache.put(getModel429CooldownKey_(modelName), '1', GEMINI_MODEL_429_COOLDOWN_SEC); } catch (e) {}
+        errs.push(modelName + ' HTTP 429 (rate-limited)');
+        continue;
+      }
       errs.push(modelName + ' HTTP ' + code + ': ' + raw.slice(0, 140));
     } catch (e) {
       errs.push(modelName + ' error: ' + e.message);
     }
   }
-  return { ok: false, error: 'Image analysis failed: ' + errs.join(' | ') };
+  return { ok: false, rateLimited: sawRateLimit, error: 'Image analysis failed: ' + errs.join(' | ') };
 }
 
 function askGroundedQuestion(question, topK, minScore, opts) {
@@ -331,6 +353,7 @@ function askGroundedQuestion(question, topK, minScore, opts) {
     answer: (gen && gen.text) || '',
     model: (gen && gen.model) || '',
     provider: (gen && gen.provider) || '',
+    billingDepleted: Boolean(gen && gen.billingDepleted),
     searchMode: searchRes.mode || '',
     matches: matches,
     error: (gen && gen.error) || ''

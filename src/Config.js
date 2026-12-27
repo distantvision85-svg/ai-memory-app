@@ -52,6 +52,7 @@ function getConfig() {
     appsBackendUser: (props.getProperty('APPS_BACKEND_USER') || props.getProperty('GSS_AUTH_USER') || '').trim(),
     appsBackendPass: (props.getProperty('APPS_BACKEND_PASS') || props.getProperty('GSS_AUTH_PASS') || '').trim(),
     embeddingProvider: (props.getProperty('EMBEDDING_PROVIDER') || 'apps-backend').trim().toLowerCase(),
+    allowGeminiEmbedFallback: /^(1|true|yes)$/i.test(String(props.getProperty('ALLOW_GEMINI_EMBED_FALLBACK') || '').trim()),
     geminiModels: models
   };
 }
