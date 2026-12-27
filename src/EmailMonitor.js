@@ -37,52 +37,60 @@ function saveSeenEmailIds_(props, seenList) {
 }
 
 function pollNewEmails(maxCount) {
-  var limit = Math.min(Math.max(Number(maxCount) || EMAIL_MONITOR_MAX_PER_RUN, 1), 15);
-  var props = PropertiesService.getScriptProperties();
-  var seenList = [];
-  try { seenList = JSON.parse(props.getProperty(EMAIL_MONITOR_PROP_SEEN) || '[]'); } catch (e) {}
-  if (!Array.isArray(seenList)) seenList = [];
-  var seenMap = {};
-  seenList.forEach(function(id) { seenMap[id] = true; });
-
-  var threads = GmailApp.search('in:inbox newer_than:2d -category:promotions -category:social', 0, 20);
-  var processed = [], notified = 0;
-
-  for (var t = 0; t < threads.length && processed.length < limit; t++) {
-    var msgs = threads[t].getMessages();
-    if (!msgs || !msgs.length) continue;
-    var msg = msgs[msgs.length - 1], msgId = msg.getId();
-    if (seenMap[msgId]) continue;
-
-    var rec = {
-      messageId: msgId,
-      threadId: threads[t].getId(),
-      threadUrl: 'https://mail.google.com/mail/u/0/#inbox/' + threads[t].getId(),
-      dateIso: msg.getDate().toISOString(),
-      from: msg.getFrom() || '',
-      subject: msg.getSubject() || '(No Subject)',
-      bodyExcerpt: String(msg.getPlainBody() || '').replace(/\s+/g, ' ').trim().slice(0, 2500)
-    };
-    var info = analyzeEmailWithGemini_(rec);
-    storeEmailActivityRow_(rec, info);
-    if (info.importance === 'critical' || info.importance === 'high') {
-      saveEmailUpdateReport_(rec, info);
-      if (sendEmailUpdatePush_(rec, info)) notified++;
-    }
-    seenList.push(msgId);
-    seenMap[msgId] = true;
-    processed.push({ subject: rec.subject, from: rec.from, importance: info.importance, category: info.category });
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    return { ok: true, skipped: true, reason: 'lock_busy' };
   }
-  var seenStats = saveSeenEmailIds_(props, seenList);
-  return {
-    ok: true,
-    checkedThreads: threads.length,
-    processedCount: processed.length,
-    notifiedCount: notified,
-    seenStoredCount: seenStats.count,
-    seenStoredBytes: seenStats.bytes,
-    items: processed
-  };
+  try {
+    var limit = Math.min(Math.max(Number(maxCount) || EMAIL_MONITOR_MAX_PER_RUN, 1), 15);
+    var props = PropertiesService.getScriptProperties();
+    var seenList = [];
+    try { seenList = JSON.parse(props.getProperty(EMAIL_MONITOR_PROP_SEEN) || '[]'); } catch (e) {}
+    if (!Array.isArray(seenList)) seenList = [];
+    var seenMap = {};
+    seenList.forEach(function(id) { seenMap[id] = true; });
+
+    var threads = GmailApp.search('in:inbox newer_than:2d -category:promotions -category:social -from:notifications@github.com -subject:"[TPH-ERROR]" -subject:"[TPH-BLOCKED]"', 0, 20);
+    var processed = [], notified = 0;
+
+    for (var t = 0; t < threads.length && processed.length < limit; t++) {
+      var msgs = threads[t].getMessages();
+      if (!msgs || !msgs.length) continue;
+      var msg = msgs[msgs.length - 1], msgId = msg.getId();
+      if (seenMap[msgId]) continue;
+
+      var rec = {
+        messageId: msgId,
+        threadId: threads[t].getId(),
+        threadUrl: 'https://mail.google.com/mail/u/0/#inbox/' + threads[t].getId(),
+        dateIso: msg.getDate().toISOString(),
+        from: msg.getFrom() || '',
+        subject: msg.getSubject() || '(No Subject)',
+        bodyExcerpt: String(msg.getPlainBody() || '').replace(/\s+/g, ' ').trim().slice(0, 2500)
+      };
+      var info = analyzeEmailWithGemini_(rec);
+      storeEmailActivityRow_(rec, info);
+      if (info.importance === 'critical' || info.importance === 'high') {
+        saveEmailUpdateReport_(rec, info);
+        if (sendEmailUpdatePush_(rec, info)) notified++;
+      }
+      seenList.push(msgId);
+      seenMap[msgId] = true;
+      processed.push({ subject: rec.subject, from: rec.from, importance: info.importance, category: info.category });
+    }
+    var seenStats = saveSeenEmailIds_(props, seenList);
+    return {
+      ok: true,
+      checkedThreads: threads.length,
+      processedCount: processed.length,
+      notifiedCount: notified,
+      seenStoredCount: seenStats.count,
+      seenStoredBytes: seenStats.bytes,
+      items: processed
+    };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function analyzeEmailWithGemini_(rec) {
@@ -137,13 +145,12 @@ function sendEmailUpdatePush_(rec, info) {
   var topic = (props.getProperty('NTFY_TOPIC') || '').trim();
   var token = (props.getProperty('NTFY_TOKEN') || '').trim();
   if (props.getProperty('NTFY_ENABLED') === 'false' || !topic) return false;
-  var body = 'From: ' + rec.from + '\n' + info.summary + ((info.actionItems && info.actionItems.length) ? '\nNext: ' + info.actionItems.join('; ') : '');
   try {
-    UrlFetchApp.fetch('https://ntfy.sh/' + encodeURIComponent(topic), {
+    var resp = UrlFetchApp.fetch('https://ntfy.sh/' + encodeURIComponent(topic), {
       method: 'post',
       payload: body,
       headers: {
-        'Title': '[' + info.importance.toUpperCase() + '] ' + rec.subject.slice(0, 80),
+        'Title': title,
         'Priority': info.importance === 'critical' ? 'urgent' : 'high',
         'Tags': info.category === 'finance' ? 'bank' : (info.category === 'dev' ? 'warning' : 'envelope'),
         'Click': rec.threadUrl,
@@ -151,6 +158,9 @@ function sendEmailUpdatePush_(rec, info) {
       },
       muteHttpExceptions: true
     });
-    return true;
+    var code = resp.getResponseCode();
+    if (code >= 200 && code < 300) return true;
+    Logger.log('ntfy push returned HTTP ' + code + ': ' + resp.getContentText().slice(0, 200));
+    return false;
   } catch (e) { Logger.log('ntfy push failed: ' + e.message); return false; }
 }

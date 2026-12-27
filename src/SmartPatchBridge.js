@@ -35,7 +35,14 @@ const SP_CONFIG = {
   RUNNER_REPO: 'smart-patch-runner',
   ALERT_EMAIL: 'distantvision85@gmail.com',
   MAX_AUTO_FIX_RETRIES: 3,
+  INFLIGHT_TTL_MS: 60 * 60 * 1000,
+  EVENT_LOG_MAX_BYTES: 7500, // Safety margin under Apps Script's 9 KB per-property limit
   ENABLE_TELEGRAM: false,
+  NON_PAGES_REPOS: {
+    'Retro-Amp': { label: 'Android APK build', url: 'https://github.com/distantvision85-svg/Retro-Amp/releases' },
+    'apps-backend': { label: 'Cloud Run deploy', url: 'https://github.com/distantvision85-svg/apps-backend/actions' },
+    'ai-memory-app': { label: 'Apps Script deploy', url: 'https://github.com/distantvision85-svg/ai-memory-app/actions' }
+  },
   REPO_ALIASES: {
     'insulation-pro': 'Insulation-Pro',
     'insulation-pro-web': 'Insulation-Pro',
@@ -88,6 +95,9 @@ function pollPatchDrops() {
     var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
     var files = folder.getFiles();
 
+    var errorIndex = readLatestErrorIndex_(folder);
+    var inflightTtlMs = SP_CONFIG.INFLIGHT_TTL_MS || (60 * 60 * 1000);
+
     while (files.hasNext()) {
       var file = files.next();
       var name = file.getName();
@@ -100,70 +110,83 @@ function pollPatchDrops() {
       var fileId = file.getId();
       var inflightKey = 'TPH_INFLIGHT_' + fileId;
       var inflightTs = props.getProperty(inflightKey);
-      if (inflightTs && (Date.now() - Number(inflightTs)) < 15 * 60 * 1000) {
+      if (inflightTs && (Date.now() - Number(inflightTs)) < inflightTtlMs) {
         continue;
       }
 
-      var parsed = parsePatchFilename_(name);
-      appendEventLog_('DRIVE', 'Detected ' + name + ' (' + file.getSize() + ' B)');
+      try {
+        var parsed = parsePatchFilename_(name);
+        appendEventLog_('DRIVE', 'Detected ' + name + ' (' + file.getSize() + ' B)');
 
-      var targetRepo = resolveTargetRepo_(parsed.slug, ghToken);
-      if (!targetRepo) {
-        appendEventLog_('ERROR', 'No repo matched slug "' + parsed.slug + '" for ' + name);
-        recordAndNotifyFailure_({
-          repo: parsed.slug,
+        var targetRepo = resolveTargetRepo_(parsed.slug, ghToken);
+        if (!targetRepo) {
+          appendEventLog_('ERROR', 'No repo matched slug "' + parsed.slug + '" for ' + name);
+          recordAndNotifyFailure_({
+            repo: parsed.slug,
+            patch_name: name,
+            version: parsed.version,
+            drive_file_id: fileId,
+            error_code: 'REPO_NOT_FOUND',
+            log_tail: 'No GitHub repo under ' + SP_CONFIG.GITHUB_OWNER + ' matched slug "' + parsed.slug + '". Add it to SP_CONFIG.REPO_ALIASES or match the repo name.',
+            run_url: ''
+          });
+          continue;
+        }
+
+        // Prevent runaway re-dispatch of the same failed patch when circuit breaker is tripped
+        var repoIdx = errorIndex && errorIndex.repos ? errorIndex.repos[targetRepo] : null;
+        if (repoIdx && repoIdx.circuit_breaker_tripped && repoIdx.patch_name === name) {
+          appendEventLog_('BLOCKED', 'Skipping ' + name + ' -> ' + targetRepo + ' (circuit breaker tripped on this patch)');
+          props.setProperty(inflightKey, String(Date.now()));
+          continue;
+        }
+
+        var patchText = file.getBlob().getDataAsString('UTF-8');
+        var idPrefix = fileId.slice(0, 8);
+        var incomingPath = 'incoming/' + idPrefix + '-' + name;
+        var jobPath = 'incoming/' + idPrefix + '.json';
+
+        commitFileToGitHub_(
+          ghToken,
+          SP_CONFIG.GITHUB_OWNER,
+          SP_CONFIG.RUNNER_REPO,
+          incomingPath,
+          patchText,
+          'chore(incoming): upload ' + name + ' for ' + targetRepo + ' [skip ci]'
+        );
+
+        var jobManifest = JSON.stringify({
+          target_repo: targetRepo,
+          patch_path: incomingPath,
           patch_name: name,
           version: parsed.version,
           drive_file_id: fileId,
-          error_code: 'REPO_NOT_FOUND',
-          log_tail: 'No GitHub repo under ' + SP_CONFIG.GITHUB_OWNER + ' matched slug "' + parsed.slug + '". Add it to SP_CONFIG.REPO_ALIASES or match the repo name.',
-          run_url: ''
-        });
-        continue;
+          queued_at: new Date().toISOString()
+        }, null, 2);
+
+        commitFileToGitHub_(
+          ghToken,
+          SP_CONFIG.GITHUB_OWNER,
+          SP_CONFIG.RUNNER_REPO,
+          jobPath,
+          jobManifest,
+          'chore(queue): trigger ' + name + ' for ' + targetRepo
+        );
+
+        props.setProperty(inflightKey, String(Date.now()));
+        props.setProperty('TPH_ACTIVE_JOB', JSON.stringify({
+          file_id: fileId,
+          patch_name: name,
+          target_repo: targetRepo,
+          version: parsed.version,
+          queued_at: new Date().toISOString()
+        }));
+        appendEventLog_('BRIDGE', 'Queued ' + name + ' -> ' + targetRepo + ' (smart-patch-runner triggered)');
+        Logger.log('Queued ' + name + ' -> ' + targetRepo);
+      } catch (fileErr) {
+        appendEventLog_('ERROR', 'Failed to queue ' + name + ': ' + (fileErr && fileErr.message ? fileErr.message : fileErr));
+        Logger.log('Failed to queue ' + name + ': ' + fileErr);
       }
-
-      var patchText = file.getBlob().getDataAsString('UTF-8');
-      var idPrefix = fileId.slice(0, 8);
-      var incomingPath = 'incoming/' + idPrefix + '-' + name;
-      var jobPath = 'incoming/' + idPrefix + '.json';
-
-      commitFileToGitHub_(
-        ghToken,
-        SP_CONFIG.GITHUB_OWNER,
-        SP_CONFIG.RUNNER_REPO,
-        incomingPath,
-        patchText,
-        'chore(incoming): upload ' + name + ' for ' + targetRepo + ' [skip ci]'
-      );
-
-      var jobManifest = JSON.stringify({
-        target_repo: targetRepo,
-        patch_path: incomingPath,
-        patch_name: name,
-        version: parsed.version,
-        drive_file_id: fileId,
-        queued_at: new Date().toISOString()
-      }, null, 2);
-
-      commitFileToGitHub_(
-        ghToken,
-        SP_CONFIG.GITHUB_OWNER,
-        SP_CONFIG.RUNNER_REPO,
-        jobPath,
-        jobManifest,
-        'chore(queue): trigger ' + name + ' for ' + targetRepo
-      );
-
-      props.setProperty(inflightKey, String(Date.now()));
-      props.setProperty('TPH_ACTIVE_JOB', JSON.stringify({
-        file_id: fileId,
-        patch_name: name,
-        target_repo: targetRepo,
-        version: parsed.version,
-        queued_at: new Date().toISOString()
-      }));
-      appendEventLog_('BRIDGE', 'Queued ' + name + ' -> ' + targetRepo + ' (smart-patch-runner triggered)');
-      Logger.log('Queued ' + name + ' -> ' + targetRepo);
     }
   } finally {
     lock.releaseLock();
@@ -207,19 +230,15 @@ function handleSmartPatchStatus_(token) {
   var ghToken = props.getProperty('GITHUB_SYNC_TOKEN') || '';
   var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
 
-  // 1. Scan Drive PatchUpdates root for pending .patch files & error index
+  // 1. Scan Drive PatchUpdates root for pending .patch files & newest error index
   var pending = [];
-  var errorIndex = { updated_at: '', repos: {} };
+  var errorIndex = readLatestErrorIndex_(folder);
+  var inflightTtlMs = SP_CONFIG.INFLIGHT_TTL_MS || (60 * 60 * 1000);
   var files = folder.getFiles();
   while (files.hasNext()) {
     var f = files.next();
     var fname = f.getName();
-    if (fname === 'patch-error-index.json') {
-      try {
-        errorIndex = JSON.parse(f.getBlob().getDataAsString('UTF-8'));
-      } catch (e) {}
-      continue;
-    }
+    if (fname === 'patch-error-index.json') continue;
     if (!fname.toLowerCase().endsWith('.patch')) continue;
     if (f.getMimeType() === MimeType.GOOGLE_DOCS) continue;
     if (/^(OLD_DOC_|APPLIED_|FAILED_|IGNORED_)/i.test(fname)) continue;
@@ -230,7 +249,7 @@ function handleSmartPatchStatus_(token) {
       name: fname,
       size: f.getSize(),
       created_at: f.getDateCreated().toISOString(),
-      inflight: Boolean(inflightTs && (Date.now() - Number(inflightTs)) < 15 * 60 * 1000)
+      inflight: Boolean(inflightTs && (Date.now() - Number(inflightTs)) < inflightTtlMs)
     });
   }
 
@@ -333,7 +352,7 @@ function computePipelineProgress_(ctx) {
       }
     }
   }
-  var pagesUrl = targetRepo ? ('https://' + SP_CONFIG.GITHUB_OWNER + '.github.io/' + targetRepo + '/') : '';
+  var pagesUrl = getRepoDeployUrl_(targetRepo);
 
   // Case A: Runner workflow is actively queued or in_progress
   if (runnerRun && (runnerRun.status === 'queued' || runnerRun.status === 'in_progress')) {
@@ -372,12 +391,16 @@ function computePipelineProgress_(ctx) {
     };
   }
 
-  // Case C: Target repo GitHub Pages deploy is actively running
+  // Case C: Target repo CI/deploy workflow is actively running
   if (pagesRun && (pagesRun.status === 'queued' || pagesRun.status === 'in_progress')) {
+    var nonPagesMeta = SP_CONFIG.NON_PAGES_REPOS && SP_CONFIG.NON_PAGES_REPOS[targetRepo];
+    var deployStage = nonPagesMeta
+      ? ('Running ' + nonPagesMeta.label + ' for ' + targetRepo + '...')
+      : ('Deploying ' + targetRepo + ' to GitHub Pages...');
     return {
       state: 'deploying',
       percent: pagesRun.status === 'queued' ? 92 : 96,
-      stage: 'Deploying ' + targetRepo + ' to GitHub Pages...',
+      stage: deployStage,
       patch_name: activePatch,
       target_repo: targetRepo,
       run_url: pagesRun.html_url || '',
@@ -415,10 +438,10 @@ function computePipelineProgress_(ctx) {
     livePatch = recentProc[0].name;
     var parsedProc = parsePatchFilename_(livePatch);
     if (parsedProc && parsedProc.slug) {
-      liveRepo = SP_CONFIG.REPO_ALIASES[parsedProc.slug.toLowerCase()] || parsedProc.slug;
+      liveRepo = resolveAliasOnly_(parsedProc.slug) || parsedProc.slug;
     }
   }
-  var livePagesUrl = liveRepo ? ('https://' + SP_CONFIG.GITHUB_OWNER + '.github.io/' + liveRepo + '/') : pagesUrl;
+  var livePagesUrl = liveRepo ? getRepoDeployUrl_(liveRepo) : pagesUrl;
   return {
     state: 'idle',
     percent: livePatch ? 100 : 0,
@@ -542,8 +565,16 @@ function appendEventLog_(tag, message) {
       msg: String(message || '').slice(0, 240)
     });
     if (list.length > 40) list = list.slice(list.length - 40);
-    props.setProperty('TPH_EVENT_LOG', JSON.stringify(list));
-  } catch (e) {}
+    var maxBytes = SP_CONFIG.EVENT_LOG_MAX_BYTES || 7500;
+    var serialized = JSON.stringify(list);
+    while (list.length > 1 && Utilities.newBlob(serialized, 'text/plain').getBytes().length > maxBytes) {
+      list.shift();
+      serialized = JSON.stringify(list);
+    }
+    props.setProperty('TPH_EVENT_LOG', serialized);
+  } catch (e) {
+    Logger.log('appendEventLog_ failed: ' + e);
+  }
 }
 
 function readEventLog_() {
@@ -565,32 +596,38 @@ function handleSmartPatchWebhook_(payload) {
     return jsonResponse_({ ok: false, error: 'Unauthorized' });
   }
 
-  var fileId = payload.drive_file_id || '';
-  if (fileId) {
-    props.deleteProperty('TPH_INFLIGHT_' + fileId);
-  }
-
-  if (payload.status === 'SUCCESS') {
-    moveDriveFileToSubfolder_(fileId, 'Processed');
-    updateErrorIndex_(payload.repo, {
-      status: 'RESOLVED',
-      patch_name: payload.patch_name,
-      version: payload.version,
-      run_url: payload.run_url || '',
-      reset_retries: true
-    });
-    appendEventLog_('WEBHOOK', 'SUCCESS: ' + payload.repo + ' (' + payload.patch_name + ') archived to Processed.');
-    if (SP_CONFIG.ENABLE_TELEGRAM) {
-      sendTelegramPing_(
-        'LIVE: ' + payload.repo + ' (' + payload.patch_name + ')\n' + (payload.run_url || '')
-      );
+  var lock = LockService.getScriptLock();
+  var locked = lock.tryLock(15000);
+  try {
+    var fileId = payload.drive_file_id || '';
+    if (fileId) {
+      props.deleteProperty('TPH_INFLIGHT_' + fileId);
     }
-    return jsonResponse_({ ok: true, handled: 'SUCCESS' });
-  }
 
-  appendEventLog_('ERROR', 'FAILED: ' + (payload.repo || 'unknown') + ' (' + (payload.error_code || 'ERROR') + ')');
-  recordAndNotifyFailure_(payload);
-  return jsonResponse_({ ok: true, handled: 'FAILED' });
+    if (payload.status === 'SUCCESS') {
+      moveDriveFileToSubfolder_(fileId, 'Processed');
+      updateErrorIndex_(payload.repo, {
+        status: 'RESOLVED',
+        patch_name: payload.patch_name,
+        version: payload.version,
+        run_url: payload.run_url || '',
+        reset_retries: true
+      });
+      appendEventLog_('WEBHOOK', 'SUCCESS: ' + payload.repo + ' (' + payload.patch_name + ') archived to Processed.');
+      if (SP_CONFIG.ENABLE_TELEGRAM) {
+        sendTelegramPing_(
+          'LIVE: ' + payload.repo + ' (' + payload.patch_name + ')\n' + (payload.run_url || '')
+        );
+      }
+      return jsonResponse_({ ok: true, handled: 'SUCCESS' });
+    }
+
+    appendEventLog_('ERROR', 'FAILED: ' + (payload.repo || 'unknown') + ' (' + (payload.error_code || 'ERROR') + ')');
+    recordAndNotifyFailure_(payload);
+    return jsonResponse_({ ok: true, handled: 'FAILED' });
+  } finally {
+    if (locked) lock.releaseLock();
+  }
 }
 
 /**
@@ -618,7 +655,7 @@ function recordAndNotifyFailure_(payload) {
     reset_retries: false
   });
 
-  var tripped = entry.auto_fix_retries > SP_CONFIG.MAX_AUTO_FIX_RETRIES;
+  var tripped = entry.auto_fix_retries >= SP_CONFIG.MAX_AUTO_FIX_RETRIES;
   var subjectPrefix = tripped ? '[TPH-BLOCKED]' : '[TPH-ERROR]';
   var subject = subjectPrefix + ' ' + repo + ' ' + patchName + ' (' + errorCode + ')';
 
@@ -742,10 +779,55 @@ function commitFileToGitHub_(ghToken, owner, repo, path, contentText, message) {
   }
 }
 
+function getRepoDeployUrl_(repoName) {
+  if (!repoName) return '';
+  if (SP_CONFIG.NON_PAGES_REPOS && SP_CONFIG.NON_PAGES_REPOS[repoName]) {
+    return SP_CONFIG.NON_PAGES_REPOS[repoName].url;
+  }
+  return 'https://' + SP_CONFIG.GITHUB_OWNER + '.github.io/' + repoName + '/';
+}
+
+function resolveAliasOnly_(slug) {
+  var normSlug = normalizeSlug_(slug);
+  for (var alias in SP_CONFIG.REPO_ALIASES) {
+    if (normalizeSlug_(alias) === normSlug) {
+      return SP_CONFIG.REPO_ALIASES[alias];
+    }
+  }
+  return null;
+}
+
+function getLatestErrorIndexFile_(folder) {
+  var iter = folder.getFilesByName('patch-error-index.json');
+  var latest = null;
+  var latestTs = 0;
+  while (iter.hasNext()) {
+    var f = iter.next();
+    var ts = f.getLastUpdated ? f.getLastUpdated().getTime() : 0;
+    if (!latest || ts >= latestTs) {
+      latest = f;
+      latestTs = ts;
+    }
+  }
+  return latest;
+}
+
+function readLatestErrorIndex_(folder) {
+  var indexFile = getLatestErrorIndexFile_(folder);
+  if (!indexFile) return { updated_at: '', repos: {} };
+  try {
+    var parsed = JSON.parse(indexFile.getBlob().getDataAsString('UTF-8'));
+    if (!parsed || typeof parsed !== 'object') return { updated_at: '', repos: {} };
+    if (!parsed.repos) parsed.repos = {};
+    return parsed;
+  } catch (e) {
+    return { updated_at: '', repos: {} };
+  }
+}
+
 function updateErrorIndex_(repo, update) {
   var folder = DriveApp.getFolderById(SP_CONFIG.PATCH_UPDATES_FOLDER_ID);
-  var iter = folder.getFilesByName('patch-error-index.json');
-  var indexFile = iter.hasNext() ? iter.next() : null;
+  var indexFile = getLatestErrorIndexFile_(folder);
   var data = { updated_at: '', repos: {} };
 
   if (indexFile) {
@@ -766,7 +848,7 @@ function updateErrorIndex_(repo, update) {
     version: update.version || prev.version || '',
     error_code: update.error_code || '',
     auto_fix_retries: retries,
-    circuit_breaker_tripped: retries > SP_CONFIG.MAX_AUTO_FIX_RETRIES,
+    circuit_breaker_tripped: retries >= SP_CONFIG.MAX_AUTO_FIX_RETRIES,
     run_url: update.run_url || '',
     log_tail: update.log_tail || '',
     updated_at: new Date().toISOString()
@@ -779,7 +861,7 @@ function updateErrorIndex_(repo, update) {
   if (indexFile) {
     indexFile.setContent(jsonStr);
   } else {
-    folder.createFile('patch-error-index.json', jsonStr, MimeType.PLAIN_TEXT);
+    folder.createFile('patch-error-index.json', jsonStr, 'application/json');
   }
   return entry;
 }
