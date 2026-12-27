@@ -4,6 +4,7 @@
  */
 const STATUS_CONFIG = {
   OUTPUT_FILENAME: 'GSS_File_Structure_and_Status.md',
+  SYSTEM_MAP_FILENAME: 'system_map.json',
   CLOUD_RUN_HEALTH_URL: 'https://apps-backend-659234514529.us-west1.run.app/api/health',
   MAX_DEPTH: 3,
   TARGET_FOLDER_ID: '' // Optional override; leave blank to use CONFIG.APPS_FOLDER_ID or auto-detect
@@ -16,7 +17,9 @@ const STATUS_CONFIG = {
 function generateProjectStatusReport() {
   const report = buildStatusReportData_();
   const file = upsertMarkdownFile_(report.rootFolder, STATUS_CONFIG.OUTPUT_FILENAME, report.markdown);
+  const mapFile = upsertJsonFile_(report.rootFolder, STATUS_CONFIG.SYSTEM_MAP_FILENAME, report.state);
   Logger.log(`Status report saved: ${file.getName()} -> ${file.getUrl()}`);
+  Logger.log(`System map saved: ${mapFile.getName()} -> ${mapFile.getUrl()}`);
   return file.getUrl();
 }
 
@@ -30,14 +33,21 @@ function getStatusReportPayload(options) {
   try {
     const report = buildStatusReportData_();
     let reportUrl = null;
+    let systemMapUrl = null;
 
     if (opts.refresh) {
       const file = upsertMarkdownFile_(report.rootFolder, STATUS_CONFIG.OUTPUT_FILENAME, report.markdown);
+      const mapFile = upsertJsonFile_(report.rootFolder, STATUS_CONFIG.SYSTEM_MAP_FILENAME, report.state);
       reportUrl = file.getUrl();
+      systemMapUrl = mapFile.getUrl();
     } else {
       const existing = report.rootFolder.getFilesByName(STATUS_CONFIG.OUTPUT_FILENAME);
       if (existing.hasNext()) {
         reportUrl = existing.next().getUrl();
+      }
+      const existingMap = report.rootFolder.getFilesByName(STATUS_CONFIG.SYSTEM_MAP_FILENAME);
+      if (existingMap.hasNext()) {
+        systemMapUrl = existingMap.next().getUrl();
       }
     }
 
@@ -45,6 +55,7 @@ function getStatusReportPayload(options) {
       ok: true,
       generatedAt: report.generatedAt,
       reportUrl: reportUrl,
+      systemMapUrl: systemMapUrl,
       markdown: report.markdown,
       state: report.state
     };
@@ -266,7 +277,7 @@ function walkFolder_(folder, depth, outLines, stats) {
     stats.totalBytes += sz;
 
     const mod = f.getLastUpdated();
-    if (mod.getTime() > stats.latestTime && f.getName() !== STATUS_CONFIG.OUTPUT_FILENAME) {
+    if (mod.getTime() > stats.latestTime && f.getName() !== STATUS_CONFIG.OUTPUT_FILENAME && f.getName() !== STATUS_CONFIG.SYSTEM_MAP_FILENAME) {
       stats.latestTime = mod.getTime();
       stats.latestFile = f;
     }
@@ -541,6 +552,17 @@ function upsertMarkdownFile_(folder, filename, content) {
     return file;
   }
   return folder.createFile(filename, content, MimeType.PLAIN_TEXT);
+}
+
+function upsertJsonFile_(folder, filename, obj) {
+  const content = JSON.stringify(obj, null, 2);
+  const existing = folder.getFilesByName(filename);
+  if (existing.hasNext()) {
+    const file = existing.next();
+    file.setContent(content);
+    return file;
+  }
+  return folder.createFile(filename, content, 'application/json');
 }
 
 function formatBytes_(bytes) {
