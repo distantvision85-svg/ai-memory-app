@@ -36,6 +36,7 @@ const SP_CONFIG = {
   ALERT_EMAIL: 'distantvision85@gmail.com',
   MAX_AUTO_FIX_RETRIES: 3,
   INFLIGHT_TTL_MS: 60 * 60 * 1000,
+  MAX_DISPATCH_PER_POLL: 1,
   EVENT_LOG_MAX_BYTES: 7500, // Safety margin under Apps Script's 9 KB per-property limit
   ENABLE_TELEGRAM: false,
   NON_PAGES_REPOS: {
@@ -51,7 +52,7 @@ const SP_CONFIG = {
     'apps-backend': 'apps-backend',
     'ai-memory-app': 'ai-memory-app',
     'smart-patch-runner': 'smart-patch-runner',
-    'ultra-amp': 'Retro-Amp',
+    'ultra-amp': 'Ultra-Amp',
     'retro-amp': 'Retro-Amp',
     'gun-smith-studio': 'gun-smith-studio',
     'aegis-paws': 'Aegis-Paws',
@@ -99,6 +100,8 @@ function pollPatchDrops() {
 
     var errorIndex = readLatestErrorIndex_(folder);
     var inflightTtlMs = SP_CONFIG.INFLIGHT_TTL_MS || (60 * 60 * 1000);
+    var maxDispatch = SP_CONFIG.MAX_DISPATCH_PER_POLL || 1;
+    var dispatchedCount = 0;
 
     while (files.hasNext()) {
       var file = files.next();
@@ -186,6 +189,8 @@ function pollPatchDrops() {
         }));
         appendEventLog_('BRIDGE', 'Queued ' + name + ' -> ' + targetRepo + ' (smart-patch-runner triggered)');
         Logger.log('Queued ' + name + ' -> ' + targetRepo);
+        dispatchedCount++;
+        if (dispatchedCount >= maxDispatch) break;
       } catch (fileErr) {
         appendEventLog_('ERROR', 'Failed to queue ' + name + ': ' + (fileErr && fileErr.message ? fileErr.message : fileErr));
         Logger.log('Failed to queue ' + name + ': ' + fileErr);
