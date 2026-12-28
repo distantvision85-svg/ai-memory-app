@@ -123,6 +123,7 @@ function pollPatchDrops() {
         var targetRepo = resolveTargetRepo_(parsed.slug, ghToken);
         if (!targetRepo) {
           appendEventLog_('ERROR', 'No repo matched slug "' + parsed.slug + '" for ' + name);
+          props.setProperty(inflightKey, String(Date.now()));
           recordAndNotifyFailure_({
             repo: parsed.slug,
             patch_name: name,
