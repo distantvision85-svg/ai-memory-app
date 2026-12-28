@@ -39,6 +39,7 @@ const SP_CONFIG = {
   EVENT_LOG_MAX_BYTES: 7500, // Safety margin under Apps Script's 9 KB per-property limit
   ENABLE_TELEGRAM: false,
   NON_PAGES_REPOS: {
+    'Ultra-Amp': { label: 'Android APK build', url: 'https://github.com/distantvision85-svg/Ultra-Amp/releases' },
     'Retro-Amp': { label: 'Android APK build', url: 'https://github.com/distantvision85-svg/Retro-Amp/releases' },
     'apps-backend': { label: 'Cloud Run deploy', url: 'https://github.com/distantvision85-svg/apps-backend/actions' },
     'ai-memory-app': { label: 'Apps Script deploy', url: 'https://github.com/distantvision85-svg/ai-memory-app/actions' }
@@ -50,6 +51,7 @@ const SP_CONFIG = {
     'apps-backend': 'apps-backend',
     'ai-memory-app': 'ai-memory-app',
     'smart-patch-runner': 'smart-patch-runner',
+    'ultra-amp': 'Retro-Amp',
     'retro-amp': 'Retro-Amp',
     'gun-smith-studio': 'gun-smith-studio',
     'aegis-paws': 'Aegis-Paws',
