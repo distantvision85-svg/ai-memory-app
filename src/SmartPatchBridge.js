@@ -4,9 +4,9 @@
  *
  * Replaces BOTH rclone and Termux for all GitHub-hosted apps under distantvision85-svg:
  *   1. pollPatchDrops() runs every 1 minute, finds new *.patch files in PatchUpdates,
- *      auto-resolves the target GitHub repo, commits the patch + a JSON job manifest
- *      to `smart-patch-runner/incoming/`, which automatically triggers GitHub Actions
- *      via `on: push` (no workflow_dispatch PAT scope required).
+ *      auto-resolves each target GitHub repo, uploads the patch to `smart-patch-runner/incoming/`
+ *      with `[skip ci]`, and triggers per-repo parallel `workflow_dispatch` runs (with automatic
+ *      fallback to `on: push` JSON manifest if Actions write scope is unavailable).
  *   2. handleSmartPatchWebhook_(payload) receives SUCCESS / FAILED callbacks from
  *      GitHub Actions, archives the patch, updates patch-error-index.json in Drive,
  *      enforces the 3-retry circuit breaker, and emails [TPH-ERROR] to wake Gemini.
@@ -14,7 +14,7 @@
  *      Patch Handler Cloud Dashboard PWA with real-time 0%-100% progress & live terminal logs.
  *
  * Required Script Properties (already configured in AI Memory App):
- *   - GITHUB_SYNC_TOKEN  (GitHub PAT with Contents: Read and write + Actions: Read-only for live step progress)
+ *   - GITHUB_SYNC_TOKEN  (GitHub PAT with Contents: Read and write + Actions: Read and write for parallel workflow_dispatch)
  *   - APP_API_TOKEN      (Shared API & webhook secret)
  * Optional Script Properties (only if ENABLE_TELEGRAM = true):
  *   - TELEGRAM_BOT_TOKEN
@@ -33,10 +33,12 @@ const SP_CONFIG = {
   PATCH_UPDATES_FOLDER_ID: '1A6uPBog2Rj3V79Ym7XEp1ab2C4XdYxHl',
   GITHUB_OWNER: 'distantvision85-svg',
   RUNNER_REPO: 'smart-patch-runner',
+  RUNNER_WORKFLOW_FILE: 'smart-patch.yml',
+  USE_WORKFLOW_DISPATCH: true,
   ALERT_EMAIL: 'distantvision85@gmail.com',
   MAX_AUTO_FIX_RETRIES: 3,
   INFLIGHT_TTL_MS: 60 * 60 * 1000,
-  MAX_DISPATCH_PER_POLL: 1,
+  MAX_DISPATCH_PER_POLL: 6,
   EVENT_LOG_MAX_BYTES: 7500, // Safety margin under Apps Script's 9 KB per-property limit
   ENABLE_TELEGRAM: false,
   NON_PAGES_REPOS: {
@@ -100,19 +102,48 @@ function pollPatchDrops() {
 
     var errorIndex = readLatestErrorIndex_(folder);
     var inflightTtlMs = SP_CONFIG.INFLIGHT_TTL_MS || (60 * 60 * 1000);
-    var maxDispatch = SP_CONFIG.MAX_DISPATCH_PER_POLL || 1;
+    var maxDispatch = SP_CONFIG.MAX_DISPATCH_PER_POLL || 6;
     var dispatchedCount = 0;
 
+    // Track repos that already have an active run so same-repo patches stay sequential
+    // while distinct repos dispatch in parallel on the same poll.
+    var allProps = props.getProperties();
+    var nowMs = Date.now();
+    var inFlightRepos = {};
+    for (var propKey in allProps) {
+      if (propKey.indexOf('TPH_INFLIGHT_REPO_') !== 0) continue;
+      var repoTs = Number(allProps[propKey]);
+      if (repoTs && !isNaN(repoTs) && (nowMs - repoTs) < inflightTtlMs) {
+        inFlightRepos[propKey.slice('TPH_INFLIGHT_REPO_'.length)] = true;
+      }
+    }
+
+    // Collect & sort pending .patch files oldest-first so stacked same-repo patches apply in order
+    var candidates = [];
     while (files.hasNext()) {
-      var file = files.next();
-      var name = file.getName();
-      var mime = file.getMimeType();
+      var f = files.next();
+      var fname = f.getName();
+      var fmime = f.getMimeType();
+      if (!fname.toLowerCase().endsWith('.patch')) continue;
+      if (fmime === MimeType.GOOGLE_DOCS) continue;
+      if (/^(OLD_DOC_|APPLIED_|FAILED_|IGNORED_)/i.test(fname)) continue;
+      candidates.push({
+        file: f,
+        name: fname,
+        id: f.getId(),
+        createdMs: f.getDateCreated ? f.getDateCreated().getTime() : 0
+      });
+    }
+    candidates.sort(function(a, b) {
+      if (a.createdMs !== b.createdMs) return a.createdMs - b.createdMs;
+      return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+    });
 
-      if (!name.toLowerCase().endsWith('.patch')) continue;
-      if (mime === MimeType.GOOGLE_DOCS) continue;
-      if (/^(OLD_DOC_|APPLIED_|FAILED_|IGNORED_)/i.test(name)) continue;
-
-      var fileId = file.getId();
+    for (var c = 0; c < candidates.length; c++) {
+      var item = candidates[c];
+      var file = item.file;
+      var name = item.name;
+      var fileId = item.id;
       var inflightKey = 'TPH_INFLIGHT_' + fileId;
       var inflightTs = props.getProperty(inflightKey);
       if (inflightTs && (Date.now() - Number(inflightTs)) < inflightTtlMs) {
@@ -121,8 +152,6 @@ function pollPatchDrops() {
 
       try {
         var parsed = parsePatchFilename_(name);
-        appendEventLog_('DRIVE', 'Detected ' + name + ' (' + file.getSize() + ' B)');
-
         var targetRepo = resolveTargetRepo_(parsed.slug, ghToken);
         if (!targetRepo) {
           appendEventLog_('ERROR', 'No repo matched slug "' + parsed.slug + '" for ' + name);
@@ -138,6 +167,13 @@ function pollPatchDrops() {
           });
           continue;
         }
+
+        // Keep multiple patches for the same repo sequential; allow other repos to proceed in parallel
+        if (inFlightRepos[targetRepo]) {
+          continue;
+        }
+
+        appendEventLog_('DRIVE', 'Detected ' + name + ' (' + file.getSize() + ' B)');
 
         // Prevent runaway re-dispatch of the same failed patch when circuit breaker is tripped
         var repoIdx = errorIndex && errorIndex.repos ? errorIndex.repos[targetRepo] : null;
@@ -161,25 +197,58 @@ function pollPatchDrops() {
           'chore(incoming): upload ' + name + ' for ' + targetRepo + ' [skip ci]'
         );
 
-        var jobManifest = JSON.stringify({
-          target_repo: targetRepo,
-          patch_path: incomingPath,
-          patch_name: name,
-          version: parsed.version,
-          drive_file_id: fileId,
-          queued_at: new Date().toISOString()
-        }, null, 2);
+        var dispatchMode = 'push';
+        var usedWorkflowDispatch = false;
+        if (SP_CONFIG.USE_WORKFLOW_DISPATCH !== false) {
+          var wdResult = triggerWorkflowDispatch_(
+            ghToken,
+            SP_CONFIG.GITHUB_OWNER,
+            SP_CONFIG.RUNNER_REPO,
+            SP_CONFIG.RUNNER_WORKFLOW_FILE || 'smart-patch.yml',
+            'main',
+            {
+              target_repo: targetRepo,
+              patch_path: incomingPath,
+              patch_name: name,
+              version: parsed.version,
+              drive_file_id: fileId
+            }
+          );
+          if (wdResult.ok) {
+            usedWorkflowDispatch = true;
+            dispatchMode = 'workflow_dispatch';
+          } else if (wdResult.fallback) {
+            appendEventLog_('WARN', 'workflow_dispatch unavailable (HTTP ' + wdResult.code + '); falling back to push trigger for ' + name);
+            dispatchMode = 'push-fallback';
+          } else {
+            throw new Error('GitHub workflow_dispatch failed (' + wdResult.code + '): ' + wdResult.body);
+          }
+        }
 
-        commitFileToGitHub_(
-          ghToken,
-          SP_CONFIG.GITHUB_OWNER,
-          SP_CONFIG.RUNNER_REPO,
-          jobPath,
-          jobManifest,
-          'chore(queue): trigger ' + name + ' for ' + targetRepo
-        );
+        if (!usedWorkflowDispatch) {
+          var jobManifest = JSON.stringify({
+            target_repo: targetRepo,
+            patch_path: incomingPath,
+            patch_name: name,
+            version: parsed.version,
+            drive_file_id: fileId,
+            queued_at: new Date().toISOString()
+          }, null, 2);
 
-        props.setProperty(inflightKey, String(Date.now()));
+          commitFileToGitHub_(
+            ghToken,
+            SP_CONFIG.GITHUB_OWNER,
+            SP_CONFIG.RUNNER_REPO,
+            jobPath,
+            jobManifest,
+            'chore(queue): trigger ' + name + ' for ' + targetRepo
+          );
+        }
+
+        var dispatchedTs = String(Date.now());
+        props.setProperty(inflightKey, dispatchedTs);
+        props.setProperty('TPH_INFLIGHT_REPO_' + targetRepo, dispatchedTs);
+        inFlightRepos[targetRepo] = true;
         props.setProperty('TPH_ACTIVE_JOB', JSON.stringify({
           file_id: fileId,
           patch_name: name,
@@ -187,8 +256,8 @@ function pollPatchDrops() {
           version: parsed.version,
           queued_at: new Date().toISOString()
         }));
-        appendEventLog_('BRIDGE', 'Queued ' + name + ' -> ' + targetRepo + ' (smart-patch-runner triggered)');
-        Logger.log('Queued ' + name + ' -> ' + targetRepo);
+        appendEventLog_('BRIDGE', 'Queued ' + name + ' -> ' + targetRepo + ' (' + dispatchMode + ')');
+        Logger.log('Queued ' + name + ' -> ' + targetRepo + ' (' + dispatchMode + ')');
         dispatchedCount++;
         if (dispatchedCount >= maxDispatch) break;
       } catch (fileErr) {
@@ -468,7 +537,7 @@ function fetchLatestRunnerRun_(ghToken) {
     'User-Agent': 'SmartPatchBridge-GAS'
   };
   var resp = UrlFetchApp.fetch(
-    'https://api.github.com/repos/' + SP_CONFIG.GITHUB_OWNER + '/' + SP_CONFIG.RUNNER_REPO + '/actions/runs?per_page=1',
+    'https://api.github.com/repos/' + SP_CONFIG.GITHUB_OWNER + '/' + SP_CONFIG.RUNNER_REPO + '/actions/runs?per_page=5',
     { method: 'get', headers: headers, muteHttpExceptions: true }
   );
   var code = resp.getResponseCode();
@@ -482,6 +551,12 @@ function fetchLatestRunnerRun_(ghToken) {
   var runs = data.workflow_runs || [];
   if (!runs.length) return { scopeMissing: false, run: null, steps: [] };
   var r = runs[0];
+  for (var ri = 0; ri < runs.length; ri++) {
+    if (runs[ri].status === 'in_progress' || runs[ri].status === 'queued') {
+      r = runs[ri];
+      break;
+    }
+  }
   var runSummary = {
     id: r.id,
     name: r.display_title || r.name,
@@ -610,6 +685,9 @@ function handleSmartPatchWebhook_(payload) {
     var fileId = payload.drive_file_id || '';
     if (fileId) {
       props.deleteProperty('TPH_INFLIGHT_' + fileId);
+    }
+    if (payload.repo) {
+      props.deleteProperty('TPH_INFLIGHT_REPO_' + payload.repo);
     }
 
     if (payload.status === 'SUCCESS') {
@@ -785,6 +863,32 @@ function commitFileToGitHub_(ghToken, owner, repo, path, contentText, message) {
   if (code !== 200 && code !== 201) {
     throw new Error('GitHub commit failed (' + code + '): ' + putResp.getContentText());
   }
+}
+
+function triggerWorkflowDispatch_(ghToken, owner, repo, workflowFile, ref, inputs) {
+  var url = 'https://api.github.com/repos/' + owner + '/' + repo + '/actions/workflows/' + encodeURIComponent(workflowFile) + '/dispatches';
+  var resp = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      Authorization: 'Bearer ' + ghToken,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'SmartPatchBridge-GAS'
+    },
+    payload: JSON.stringify({
+      ref: ref || 'main',
+      inputs: inputs || {}
+    }),
+    muteHttpExceptions: true
+  });
+  var code = resp.getResponseCode();
+  if (code === 204 || code === 200) {
+    return { ok: true, code: code };
+  }
+  if (code === 403 || code === 404) {
+    return { ok: false, fallback: true, code: code, body: resp.getContentText() };
+  }
+  return { ok: false, fallback: false, code: code, body: resp.getContentText() };
 }
 
 function getRepoDeployUrl_(repoName) {
