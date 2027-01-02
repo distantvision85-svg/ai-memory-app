@@ -779,6 +779,9 @@ function handleSmartPatchWebhook_(payload) {
         reset_retries: true
       });
       appendEventLog_('WEBHOOK', 'SUCCESS: ' + payload.repo + ' (' + payload.patch_name + ') archived to Processed.');
+      if (payload.error_code !== 'SKIPPED_ALREADY_APPLIED') {
+        sendSuccessEmail_(payload);
+      }
       if (SP_CONFIG.ENABLE_TELEGRAM) {
         sendTelegramPing_(
           'LIVE: ' + payload.repo + ' (' + payload.patch_name + ')\n' + (payload.run_url || '')
@@ -792,6 +795,33 @@ function handleSmartPatchWebhook_(payload) {
     return jsonResponse_({ ok: true, handled: 'FAILED' });
   } finally {
     if (locked) lock.releaseLock();
+  }
+}
+
+/**
+ * Sends a [TPH-DONE] confirmation email via MailApp when a patch deploys cleanly.
+ * Wrapped in try/catch so transient mail failures never block webhook completion.
+ */
+function sendSuccessEmail_(payload) {
+  try {
+    var repo = payload.repo || 'unknown-repo';
+    var patchName = payload.patch_name || 'unknown.patch';
+    var version = payload.version || '';
+    var runUrl = payload.run_url || '';
+    var deployUrl = getRepoDeployUrl_(repo);
+    var subject = '[TPH-DONE] ' + repo + ' ' + patchName + ' (RESOLVED)';
+    var body = [
+      'Repository: ' + SP_CONFIG.GITHUB_OWNER + '/' + repo,
+      'Patch: ' + patchName,
+      version ? 'Version: ' + version : '',
+      'Status: RESOLVED (archived to Processed)',
+      runUrl ? 'GitHub Actions Run: ' + runUrl : '',
+      deployUrl ? 'Deploy / Release: ' + deployUrl : ''
+    ].filter(Boolean).join('\n');
+
+    MailApp.sendEmail(SP_CONFIG.ALERT_EMAIL, subject, body);
+  } catch (mailErr) {
+    appendEventLog_('ERROR', 'Could not send [TPH-DONE] email: ' + (mailErr && mailErr.message ? mailErr.message : mailErr));
   }
 }
 
