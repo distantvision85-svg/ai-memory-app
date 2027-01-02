@@ -14,6 +14,9 @@ function doPost(e) {
     if (resolvedPostAction === 'tph_poll_now') {
       return handleSmartPatchPollNow_(providedToken);
     }
+    if (resolvedPostAction === 'tph_wake' || resolvedPostAction === 'wake_and_scan') {
+      return handleSmartPatchWake_();
+    }
 
     if (queryAction && !body.action) {
       if (!cfg.apiToken || providedToken !== cfg.apiToken) {

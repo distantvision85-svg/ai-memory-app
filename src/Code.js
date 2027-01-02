@@ -38,6 +38,10 @@ function doGet(e) {
   const pretty = String(params.pretty || '').trim().toLowerCase() === 'true' || String(params.pretty || '').trim() === '1';
 
   try {
+    if (action === 'tph_wake' || action === 'wake_and_scan') {
+      return handleSmartPatchWake_();
+    }
+
     const cfg = typeof getConfig === 'function' ? getConfig() : {};
     const expectedToken = cfg.apiToken || '';
     const providedToken = String(params.token || '').trim();

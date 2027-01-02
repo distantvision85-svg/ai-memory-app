@@ -39,9 +39,14 @@ const SP_CONFIG = {
   MAX_AUTO_FIX_RETRIES: 3,
   INFLIGHT_TTL_MS: 60 * 60 * 1000,
   MAX_DISPATCH_PER_POLL: 6,
+  ACTIVE_POLL_MINUTES: 1,
+  IDLE_POLL_MINUTES: 30,
+  ACTIVE_COOLDOWN_MS: 20 * 60 * 1000, // Drop to 30-min idle polling after 20 min of quiet
+  WAKE_RATE_LIMIT_SEC: 15,
   EVENT_LOG_MAX_BYTES: 7500, // Safety margin under Apps Script's 9 KB per-property limit
   ENABLE_TELEGRAM: false,
   NON_PAGES_REPOS: {
+    'Ringer-Factory': { label: 'Android APK build', url: 'https://github.com/distantvision85-svg/Ringer-Factory/releases' },
     'Ultra-Amp': { label: 'Android APK build', url: 'https://github.com/distantvision85-svg/Ultra-Amp/releases' },
     'Retro-Amp': { label: 'Android APK build', url: 'https://github.com/distantvision85-svg/Retro-Amp/releases' },
     'apps-backend': { label: 'Cloud Run deploy', url: 'https://github.com/distantvision85-svg/apps-backend/actions' },
@@ -62,7 +67,8 @@ const SP_CONFIG = {
     'bc-agate-explorer': 'BC-Agate-Explorer',
     'distant-vision-global': 'Distant-Vision-Global',
     'multiaxis-cam': 'MultiAxis-Cam',
-    'rockid-pro': 'RockID-Pro'
+    'rockid-pro': 'RockID-Pro',
+    'ringer-factory': 'Ringer-Factory'
   }
 };
 
@@ -70,18 +76,45 @@ const SP_CONFIG = {
  * Run this function ONCE from the Apps Script editor to create the 1-minute poller.
  */
 function installSmartPatchTrigger() {
-  ScriptApp.getProjectTriggers().forEach(function(t) {
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty('TPH_LAST_ACTIVITY_MS', String(Date.now()));
+  ensurePollMode_('ACTIVE', props, 'manual install', true);
+}
+
+/**
+ * Switches the pollPatchDrops time trigger between ACTIVE (1-min) and IDLE (30-min)
+ * without churning triggers when already in the requested mode.
+ */
+function ensurePollMode_(targetMode, props, reason, forceRecreate) {
+  var mode = targetMode === 'IDLE' ? 'IDLE' : 'ACTIVE';
+  var currentMode = props.getProperty('TPH_POLL_MODE') || '';
+  var existing = ScriptApp.getProjectTriggers().filter(function(t) {
     var fn = t.getHandlerFunction();
-    if (fn === 'pollPatchDrops' || fn === 'pollTermuxDrops') {
-      ScriptApp.deleteTrigger(t);
-    }
+    return fn === 'pollPatchDrops' || fn === 'pollTermuxDrops';
   });
+
+  if (!forceRecreate && currentMode === mode && existing.length === 1 && existing[0].getHandlerFunction() === 'pollPatchDrops') {
+    return false;
+  }
+
+  existing.forEach(function(t) {
+    ScriptApp.deleteTrigger(t);
+  });
+
+  var minutes = mode === 'IDLE'
+    ? (SP_CONFIG.IDLE_POLL_MINUTES || 30)
+    : (SP_CONFIG.ACTIVE_POLL_MINUTES || 1);
+
   ScriptApp.newTrigger('pollPatchDrops')
     .timeBased()
-    .everyMinutes(1)
+    .everyMinutes(minutes)
     .create();
-  appendEventLog_('BRIDGE', 'Installed 1-minute pollPatchDrops trigger.');
-  Logger.log('Installed 1-minute pollPatchDrops trigger.');
+
+  props.setProperty('TPH_POLL_MODE', mode);
+  var msg = 'Switched pollPatchDrops to ' + mode + ' (' + minutes + 'm)' + (reason ? ' — ' + reason : '');
+  appendEventLog_('BRIDGE', msg);
+  Logger.log(msg);
+  return true;
 }
 
 /**
@@ -265,6 +298,19 @@ function pollPatchDrops() {
         Logger.log('Failed to queue ' + name + ': ' + fileErr);
       }
     }
+
+    // Adaptive Active / Idle trigger management
+    var hasActivity = dispatchedCount > 0 || candidates.length > 0 || Object.keys(inFlightRepos).length > 0;
+    if (hasActivity) {
+      props.setProperty('TPH_LAST_ACTIVITY_MS', String(Date.now()));
+      ensurePollMode_('ACTIVE', props, 'patch activity detected', false);
+    } else {
+      var lastActivityMs = Number(props.getProperty('TPH_LAST_ACTIVITY_MS') || '0');
+      var cooldownMs = SP_CONFIG.ACTIVE_COOLDOWN_MS || (20 * 60 * 1000);
+      if (!lastActivityMs || (Date.now() - lastActivityMs) >= cooldownMs) {
+        ensurePollMode_('IDLE', props, 'no pending patches for ' + Math.round(cooldownMs / 60000) + 'm', false);
+      }
+    }
   } finally {
     lock.releaseLock();
   }
@@ -287,9 +333,38 @@ function handleSmartPatchPollNow_(token) {
   if (!expectedToken || token !== expectedToken) {
     return jsonResponse_({ ok: false, error: 'Unauthorized' });
   }
+  props.setProperty('TPH_LAST_ACTIVITY_MS', String(Date.now()));
+  ensurePollMode_('ACTIVE', props, 'manual dashboard poll', false);
   appendEventLog_('BRIDGE', 'Manual Drive poll triggered from dashboard.');
   pollPatchDrops();
   return handleSmartPatchStatus_(token);
+}
+
+/**
+ * Lightweight, rate-limited wake endpoint (GET/POST action=tph_wake or wake_and_scan).
+ * Accepts no external payload and exposes no private status; only nudges SmartPatchBridge
+ * to switch to ACTIVE (1m) mode and scan the owner's private PatchUpdates folder now.
+ */
+function handleSmartPatchWake_() {
+  var cache = CacheService.getScriptCache();
+  var props = PropertiesService.getScriptProperties();
+  if (cache.get('TPH_WAKE_COOLDOWN')) {
+    return jsonResponse_({
+      ok: true,
+      status: 'throttled',
+      poll_mode: props.getProperty('TPH_POLL_MODE') || 'ACTIVE'
+    });
+  }
+  cache.put('TPH_WAKE_COOLDOWN', '1', SP_CONFIG.WAKE_RATE_LIMIT_SEC || 15);
+  props.setProperty('TPH_LAST_ACTIVITY_MS', String(Date.now()));
+  ensurePollMode_('ACTIVE', props, 'wake_and_scan ping', false);
+  appendEventLog_('BRIDGE', 'Wake-and-scan ping received; scanning PatchUpdates now.');
+  pollPatchDrops();
+  return jsonResponse_({
+    ok: true,
+    status: 'woken',
+    poll_mode: props.getProperty('TPH_POLL_MODE') || 'ACTIVE'
+  });
 }
 
 /**
@@ -399,6 +474,10 @@ function handleSmartPatchStatus_(token) {
     recent_processed: recentProcessed,
     recent_failed: recentFailed,
     events: readEventLog_(),
+    poll_mode: props.getProperty('TPH_POLL_MODE') || 'ACTIVE',
+    last_activity_at: props.getProperty('TPH_LAST_ACTIVITY_MS')
+      ? new Date(Number(props.getProperty('TPH_LAST_ACTIVITY_MS'))).toISOString()
+      : null,
     triggerInstalled: triggerInstalled,
     inflightCount: inflightList.length,
     inflight: inflightList,
